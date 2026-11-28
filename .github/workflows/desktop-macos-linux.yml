@@ -85,6 +85,15 @@ jobs:
             ai-dev-mcp-server/package-lock.json
             desktop/package-lock.json
 
+      - name: The tag names the version it ships
+        # Before anything is built: a tag that is not the packages' version
+        # would put an installer of another version on its release.
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node ai-dev-mcp-server/scripts/release-version-check.mjs "$TAG"
+
       - name: Install the server's dependencies
         working-directory: ai-dev-mcp-server
         run: npm ci --no-audit --no-fund

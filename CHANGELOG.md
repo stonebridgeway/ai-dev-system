@@ -300,6 +300,14 @@ has it with what each one says.
   (branch, topic, next step, last verified step) to pick by `session_id`; a single other branch
   still resumes, flagged as another branch's. `session-start` orders handoffs by when they were
   saved, so a months-old hook draft no longer wins over today's handoff.
+- **Search index ownership.** A claim on the shared index file that is there but fails to read
+  for a moment — on Windows a scanner or the removal of the claim's draft link can refuse the open
+  — is read again for up to 200 ms. Taken at once as unreadable, it made a starting process name
+  no owner, and the owner itself move off its own index into a file of its own.
+- **Release tags.** The three release workflows check, before they build, that a `v*` tag is the
+  version of the server's and the app's `package.json` and of their lockfiles
+  (`scripts/release-version-check.mjs`): a tag on a commit whose packages say another version
+  would have put that version's installer on the tag's release.
 - **Install and update.** A fresh install or container passes its own health check, and missing
   BGE-M3 weights are `skipped`, not a failure. A failed setup no longer ends with `Health: ok`.
   `npx` no longer fails silently on Linux x64 where the CUDA provider's download is out of reach.
