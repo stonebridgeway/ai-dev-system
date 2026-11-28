@@ -65,6 +65,27 @@ test("session records normalize, score substance, and render handoff + briefing"
   assert.match(renderResumeBriefing({ record: null }), /NO SAVED SESSION/);
 });
 
+test("the briefing says when a handoff is another branch's, and lists candidates instead of guessing", () => {
+  const record = normalizeSessionRecord({ topic: "Payments", building: "Payment webhook signature checks.", next_step: "Fix the webhook signature test." });
+  const other = renderResumeBriefing({ record: { ...record, branch: "payments" }, selection: { match: "other_branch", branch: "main", candidates: [] } });
+  assert.match(other, /BRANCH: saved on payments, and you are on main/);
+  assert.match(other, /Fix the webhook signature test/);
+  const same = renderResumeBriefing({ record: { ...record, branch: "payments" }, selection: { match: "branch", branch: "payments", candidates: [] } });
+  assert.doesNotMatch(same, /BRANCH: saved on/);
+  const ambiguous = renderResumeBriefing({
+    record: null,
+    selection: { match: "ambiguous", branch: "main", candidates: [
+      { id: "s-rep", branch: "reports", saved_at: "2026-11-28T10:00:00.000Z", topic: "Reports", next_step: "fix the CSV test", last_verified: "" },
+      { id: "s-pay", branch: "", saved_at: "2026-11-28T09:00:00.000Z", topic: "Payments", next_step: "", last_verified: "parser — npm test ok" }
+    ] }
+  });
+  assert.match(ambiguous, /NO HANDOFF FOR BRANCH main/);
+  assert.match(ambiguous, /- s-rep \[reports\] 2026-11-28T10:00:00\.000Z Reports — next: fix the CSV test/);
+  assert.match(ambiguous, /- s-pay \[no branch\] .* Payments — last verified: parser — npm test ok/);
+  assert.match(ambiguous, /Pick the handoff for this branch's work/);
+  assert.doesNotMatch(ambiguous, /NO SAVED SESSION/);
+});
+
 test("session store saves, lists newest-first with substance filter, and writes the projection", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-memory-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -232,6 +253,42 @@ test("handoffs written under the old project key are read, then migrated by the 
     (await store.list(scope)).map((item) => item.id),
     [migrated.record.id, legacy.record.id]
   );
+});
+
+test("two handoffs saved in one second keep two files, even when their topics slug alike", async (t) => {
+  // Measured before the fix through the stdio server: five pairs of
+  // save_session calls with Cyrillic topics, each pair in one second, shared
+  // one file every time and left 2 records of 10. Every non-Latin topic slugs
+  // to "session", so the name was the second alone.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-store-collide-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new SessionStore({ stateRoot: path.join(root, "state") });
+  const scope = { repositoryId: "repository-1", projectId: "project-1", projectPath: root };
+  const reports = await store.save({ ...scope, topic: "Импорт отчётов", next_step: "fix the reports parser test", now: "2026-11-28T10:00:00.123Z" });
+  const payments = await store.save({ ...scope, topic: "Проверка оплаты", next_step: "fix the payment webhook test", now: "2026-11-28T10:00:00.789Z" });
+  assert.notEqual(reports.path, payments.path);
+  assert.match(path.basename(reports.path), /^20261128100000-session-[0-9a-f]{8}\.json$/);
+  assert.ok(path.basename(reports.path).endsWith(`${reports.record.id.slice(-8)}.json`), "the name carries the id's random part");
+  assert.deepEqual((await store.list(scope)).map((item) => item.topic), ["Проверка оплаты", "Импорт отчётов"]);
+  // A store reopened on the same state, as after a restart, still has both.
+  const reopened = new SessionStore({ stateRoot: path.join(root, "state") });
+  assert.equal((await reopened.read(scope, reports.record.id)).next_step, "fix the reports parser test");
+  assert.equal((await reopened.read(scope, payments.record.id)).next_step, "fix the payment webhook test");
+});
+
+test("files named the old way, without the id, are still read beside new ones", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-store-oldname-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new SessionStore({ stateRoot: path.join(root, "state") });
+  const scope = { repositoryId: "repository-1", projectId: "project-1", projectPath: root };
+  const directory = store.directoryFor("repository-1");
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(path.join(directory, "20261127090000-session.json"), JSON.stringify({
+    schema_version: 1, id: "session-20261127090000-0ld0ld00", saved_at: "2026-11-27T09:00:00.000Z",
+    repository_id: "repository-1", topic: "Saved by 2.x", building: "A handoff a 2.x server wrote.", next_step: "Carry on from the 2.x handoff."
+  }));
+  const fresh = await store.save({ ...scope, topic: "Saved by 3.0", next_step: "Carry on from the 3.0 handoff.", now: "2026-11-28T09:00:00.000Z" });
+  assert.deepEqual((await store.list(scope)).map((item) => item.id), [fresh.record.id, "session-20261127090000-0ld0ld00"]);
 });
 
 test("estimateContextBudget reports static overhead and boundary compaction hints", () => {

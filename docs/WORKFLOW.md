@@ -9,7 +9,8 @@ example from first command to closed task, see the [demo](DEMO.md).
 ## Working with the agent
 
 1. Open the target repository in your MCP client.
-2. Give the agent a concrete task and a path under `/workspace`.
+2. Give the agent a concrete task and the project's path (in Docker on Windows, under
+   `/workspace`).
 3. For substantive work the agent calls `begin_task`, reviews the compiled
    context, and loads no more than three routed skills.
 4. After changing code the agent records progress with `checkpoint_task`, runs
@@ -28,10 +29,20 @@ example from first command to closed task, see the [demo](DEMO.md).
    one. `prepare_pull_request` builds the same text at any point. Neither pushes
    the branch nor opens the pull request: both commands are returned as text.
 
+**What the four tools answer.** `begin_task` (and `begin_task_in_worktree`, which starts the task in
+a worktree of its own) returns the task, its acceptance criteria, the compiled context and the
+routed skills; `checkpoint_task`, `verify_task` and `complete_task`
+return what changed — the checkpoint and its snapshot, each check with its status and, for a
+check that did not pass, the part of the output that says why, the closed task and its pull
+request — and not the whole task record again. On the task in [the demo](DEMO.md) that is 33 KB of
+answers instead of 242 KB. `get_task` returns the whole record, `include_details: true` on any of
+the four returns it in place of the summary, and `AI_DEV_RESPONSE_MODE=full` in a client's
+environment makes every answer the whole record, for a client that reads it.
+
 Example request to the agent:
 
 ```text
-Use the ai-dev MCP server. Begin a task for /workspace/my-project:
+Use the ai-dev MCP server. Begin a task for ~/Dev/my-project:
 add CSV export for the report, cover the change with tests, and run verify_task.
 ```
 
@@ -86,14 +97,14 @@ explicit call.
 | Tool | What it stores | Where |
 | --- | --- | --- |
 | `save_session` | A structured handoff: what you are building, what worked with evidence, what failed and why, file states, blockers, and the exact next step. | `~/.ai-dev/state/sessions/`, projected to `.ai-dev/context/handoff.md` |
-| `resume_session` | Nothing — it reads the latest handoff back as a briefing: what not to retry, blockers, next step, open tasks, git state, and relevant instincts. | — |
+| `resume_session` | Nothing — it reads back, as a briefing, the newest handoff saved on the branch you are on (with handoffs only from several other branches it loads none and lists them to pick by `session_id`): what not to retry, blockers, next step, open tasks, git state, and relevant instincts. | — |
 | `record_decision` | A numbered ADR: title, context, decision, alternatives, consequences. | `.ai-dev/decisions/`, versioned with the code |
 | `record_instinct` | One learned behaviour as "when *trigger*, *action*", with a confidence that rises on repeat observation and decays with time. | `~/.ai-dev/state/instincts.json` |
 | `context_budget_status` | Nothing — it estimates a task's static context against the model window and says when compacting is safe. | — |
 | `list_sessions` | Nothing — it lists the handoffs a repository has, newest first, marking the unconfirmed hook drafts and the sessions whose observation log is still on disk. | — |
 | `propose_instincts` | Candidate instincts read out of one session's observation log, stored as `proposed` until confirmed. | `~/.ai-dev/state/instincts.json` |
 
-Decisions, the newest handoff, and instincts above 70% confidence are folded
+Decisions, the handoff of the branch you are on (chosen as `resume_session` chooses), and instincts above 70% confidence are folded
 into the context pack that `begin_task` compiles, so the next session sees them
 without asking. Sessions and instincts live in your home directory (per user);
 decisions live in the repository (per project, reviewable in a pull request).

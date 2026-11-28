@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createExtensionTools } from "../tool-extensions.mjs";
+import { SessionStore } from "../core/session-memory.mjs";
 import { createLifecycleTools } from "./lifecycle.mjs";
 
 /**
@@ -67,7 +71,7 @@ function createFixture(overrides = {}) {
     recommendSkills: async (args) => { calls.push(["recommendSkills", args]); return [{ name: "feature-builder", routing_role: "primary" }]; },
     runQualityGate: async (args) => {
       calls.push(["runQualityGate", args]);
-      if (overrides.qualityGateThrows) throw new Error("Quality gate file not found.");
+      if (overrides.qualityGateThrows) throw Object.assign(new Error("Quality gate file not found."), overrides.qualityGateError ?? {});
       return { status: overrides.qualityStatus ?? "passed" };
     },
     runSecurityScan: async (args) => {
@@ -128,6 +132,48 @@ test("begin_task routes at most three skills and compiles a bounded context pack
   assert.match(begun.next_actions[0], /Confirm or refine acceptance criteria/);
 });
 
+test("begin_task hands each branch its own handoff, and the main checkout a choice", async (t) => {
+  // Measured before the fix through the stdio server: payments saved, reports
+  // saved after it, and begin_task's context carried "REPORTS:" on payments,
+  // on reports and on main alike — resume_session chose by branch, the
+  // context pack still took the repository's newest.
+  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lifecycle-handoff-"));
+  t.after(() => fs.rm(stateRoot, { recursive: true, force: true }));
+  const store = new SessionStore({ stateRoot });
+  const scope = { repositoryId: "repo-1", projectId: "project-1", projectPath: "/repo/atlas" };
+  await store.save({ ...scope, branch: "payments", topic: "Payments", building: "Payment webhook signature checks.", next_step: "PAYMENTS: fix the webhook signature test.", failed: [{ approach: "Skipping the signature", reason: "breaks replay protection" }], now: "2026-11-28T09:00:00.000Z" });
+  await store.save({ ...scope, branch: "reports", topic: "Reports", building: "CSV import of the monthly reports.", next_step: "REPORTS: fix the CSV header test.", blockers: ["Need a sample export"], now: "2026-11-28T10:00:00.000Z" });
+  const begin = async (branch) => {
+    const { registry } = createFixture({ host: { taskStateRoot: stateRoot, captureProjectState: async () => ({ branch }) } });
+    return (await call(registry, "begin_task", { project_path: "/repo/atlas", task: "Continue the work" })).context.compiled_context;
+  };
+  const onPayments = await begin("payments");
+  assert.match(onPayments, /Next step: PAYMENTS: fix the webhook signature test/);
+  assert.match(onPayments, /Do not retry: Skipping the signature/);
+  assert.doesNotMatch(onPayments, /REPORTS:|Need a sample export/, "nothing of the reports branch");
+  const onReports = await begin("reports");
+  assert.match(onReports, /Next step: REPORTS: fix the CSV header test/);
+  assert.match(onReports, /Blocker: Need a sample export/);
+  assert.doesNotMatch(onReports, /PAYMENTS:|Skipping the signature/);
+  const onMain = await begin("main");
+  assert.match(onMain, /No handoff for branch main/);
+  assert.match(onMain, /\[reports\] .*REPORTS: fix the CSV header test/);
+  assert.match(onMain, /\[payments\] .*PAYMENTS: fix the webhook signature test/);
+  assert.doesNotMatch(onMain, /Next step:|Do not retry:|Blocker:/, "no one branch's state is handed over until one is picked");
+});
+
+test("a lifecycle answer is the summary; include_details returns the whole record", async () => {
+  const { registry } = createFixture({ record: { context: { compiled_context: "- Stack: Node.js", project_identity: { id: "x" } }, verifications: [{ id: "verification-0", passed: true }] } });
+  const summary = await call(registry, "verify_task", { task_id: "task-1", run_hygiene: false, run_security_scan: false });
+  assert.equal(summary.task.id, "task-1");
+  assert.match(summary.task.details, /get_task returns the whole record/);
+  for (const key of ["context", "verifications", "skills"]) assert.equal(key in summary.task, false, key);
+
+  const whole = await call(registry, "verify_task", { task_id: "task-1", run_hygiene: false, run_security_scan: false, include_details: true });
+  assert.ok(Array.isArray(whole.task.verifications));
+  assert.equal(whole.task.context.compiled_context, "- Stack: Node.js");
+});
+
 test("checkpoint_task lints the report before it writes anything", async () => {
   const { registry, calls } = createFixture();
   const checkpointed = await call(registry, "checkpoint_task", {
@@ -171,7 +217,7 @@ test("verify_task runs the gate and hygiene, and a passing run meets its criteri
   assert.equal(verified.verification.passed, true);
   // The scanners run next to hygiene, and a run where none of them could run is
   // `unchecked` rather than a failure nobody can act on — it still does not
-  // block, but it no longer reads as "checked and clean" (Д-55).
+  // block, but it no longer reads as "checked and clean".
   assert.deepEqual(calls.find(([name]) => name === "runSecurityScan")[1], { project_path: "/repo/atlas", scanners: undefined });
   const securityCheck = verified.verification.checks.at(-1).result;
   assert.equal(securityCheck.status, "unchecked");
@@ -239,6 +285,17 @@ test("an unavailable runner becomes a failing check rather than an exception", a
   assert.deepEqual(verified.verification.checks[0].result, {
     status: "unavailable", error: "Quality gate file not found."
   });
+  assert.equal(verified.verification.passed, false);
+});
+
+test("a project with no gate yet is told what writes one", async () => {
+  const hint = "prepare_project writes .ai-dev/quality-gate.md from the project's own scripts.";
+  const { registry } = createFixture({ qualityGateThrows: true, qualityGateError: { code: "QUALITY_GATE_MISSING", hint } });
+  const verified = await call(registry, "verify_task", { task_id: "task-1", run_hygiene: false });
+  assert.deepEqual(verified.verification.checks[0].result, { status: "unavailable", error: "Quality gate file not found.", hint });
+  // The record keeps it too: the detail of a check that did not pass is what a later reader sees.
+  const [summary] = verified.verification.evidence.details.checks;
+  assert.equal(summary.detail.hint, hint);
   assert.equal(verified.verification.passed, false);
 });
 
