@@ -49,6 +49,30 @@ function readClaim(claimFile) {
   }
 }
 
+/** How many times, and how far apart, a claim that is there but unreadable is read again. */
+const CLAIM_READ_ATTEMPTS = 20;
+const CLAIM_READ_PAUSE_MS = 10;
+
+/**
+ * {@link readClaim}, read again for a moment while the file is there but its
+ * read failed. A claim is written whole and never removed, so a read that
+ * fails on one that exists is transient — on Windows a scanner or the
+ * removal of the claim's draft link can refuse the open for a few
+ * milliseconds — and taking it as "unreadable" made a starting process name
+ * no owner, and the owner itself leave its own index file. Only a claim that
+ * stays unreadable is nobody's to share.
+ *
+ * @param {string} claimFile
+ * @returns {string | null}
+ */
+function readClaimSettled(claimFile) {
+  for (let attempt = 1; ; attempt += 1) {
+    const vault = readClaim(claimFile);
+    if (vault !== null || attempt >= CLAIM_READ_ATTEMPTS || !fs.existsSync(claimFile)) return vault;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CLAIM_READ_PAUSE_MS);
+  }
+}
+
 /**
  * Claim `claimFile` for `vaultRoot`, unless another process has: the claim is
  * written whole under another name and then linked into place, which fails
@@ -179,7 +203,7 @@ export function vaultIndexPath({ dir, vaultRoot, platform = process.platform, or
   const mine = canonicalFolder(vaultRoot, platform);
   const same = (left, right) => canonicalFolder(left, platform) === canonicalFolder(right, platform);
   const ownFile = () => path.join(dir, `ai-dev-search-${crypto.createHash("sha256").update(mine).digest("hex").slice(0, 12)}.sqlite`);
-  let owner = readClaim(claimFile);
+  let owner = readClaimSettled(claimFile);
   let reason = "own";
   if (owner === null) {
     // A claim that cannot be read is nobody's to share: the default file stays
@@ -191,7 +215,7 @@ export function vaultIndexPath({ dir, vaultRoot, platform = process.platform, or
     }
     const outcome = claim(claimFile, path.resolve(vaultRoot));
     if (outcome === "unwritable") return { path: defaultFile, owner: "", reason: "unclaimed" };
-    owner = outcome === "claimed" ? path.resolve(vaultRoot) : readClaim(claimFile);
+    owner = outcome === "claimed" ? path.resolve(vaultRoot) : readClaimSettled(claimFile);
     if (outcome === "claimed") reason = "claimed";
   }
   if (owner !== null && same(owner, vaultRoot)) return { path: defaultFile, owner, reason };

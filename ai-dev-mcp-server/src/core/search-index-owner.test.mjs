@@ -228,6 +228,35 @@ test("a claim that cannot be read is nobody's to share, and a folder that takes 
   assert.deepEqual([unclaimed.path, unclaimed.reason], [path.join(blocked, "index", DEFAULT_INDEX_FILE), "unclaimed"]);
 });
 
+test("a claim whose read fails for a moment is read again, not taken for nobody's", (t) => {
+  // The race test failed on Windows CI with one file per vault but owners that
+  // disagreed: a process that found the claim and could not read it named no
+  // owner. Measured before the fix by failing the first two reads: the owner
+  // itself got a file of its own, owner "".
+  const root = tempRoot(t);
+  const dir = path.join(root, "index");
+  fs.mkdirSync(dir);
+  const claimFile = path.join(dir, `${DEFAULT_INDEX_FILE}${CLAIM_SUFFIX}`);
+  const owner = path.join(root, "vault-a");
+  fs.writeFileSync(claimFile, `${JSON.stringify({ vault_root: owner })}\n`);
+  const read = fs.readFileSync;
+  let refused = 0;
+  t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    if (file === claimFile && refused < 2) {
+      refused += 1;
+      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    }
+    return read(file, ...rest);
+  });
+  const mine = vaultIndexPath({ dir, vaultRoot: owner });
+  assert.equal(refused, 2);
+  assert.deepEqual([mine.path, mine.owner], [path.join(dir, DEFAULT_INDEX_FILE), owner]);
+  refused = 0;
+  const other = vaultIndexPath({ dir, vaultRoot: path.join(root, "vault-b") });
+  assert.equal(other.owner, owner, "another vault names the owner too");
+  assert.notEqual(other.path, path.join(dir, DEFAULT_INDEX_FILE));
+});
+
 test("vaults starting at the same moment agree on one owner", async (t) => {
   const root = tempRoot(t);
   const dir = path.join(root, "index");
