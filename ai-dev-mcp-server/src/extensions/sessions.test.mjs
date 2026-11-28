@@ -182,8 +182,54 @@ test("a handoff saved in a task worktree resumes from the main checkout", async 
   assert.equal(resumed.project_id, "project-checkout");
   assert.equal(resumed.session.id, saved.session_id, "the main checkout resumes the worktree handoff");
   assert.equal(resumed.session.branch, "task/one");
+  // The only line of work with a handoff is loaded, and said to be another branch's.
+  assert.deepEqual(resumed.selection, { match: "other_branch", branch: "main", session_branch: "task/one" });
+  assert.match(resumed.briefing, /BRANCH: saved on task\/one, and you are on main/);
   assert.match(resumed.briefing, /Wire the middleware in server\.ts/);
   assert.equal((await registry.handlers.get("resume_session")({ project_path: checkout, session_id: saved.session_id })).session.id, saved.session_id);
+});
+
+test("two tasks in two worktrees: each resumes its own handoff, and the main checkout is asked to pick", async (t) => {
+  // Measured before the fix through the stdio server: payments saved, reports
+  // saved a second later, and resume_session from the payments worktree
+  // returned "Reports import" with the reports next step.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-tools-branches-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const checkout = path.join(root, "checkout");
+  const payments = path.join(root, "wt-payments");
+  const reports = path.join(root, "wt-reports");
+  const branches = new Map([[checkout, "main"], [payments, "payments"], [reports, "reports"]]);
+  const host = {
+    taskStore: { read: async () => { throw new Error("no task"); }, list: async () => [], checkpoint: async () => ({}) },
+    sessionStore: new SessionStore({ stateRoot: path.join(root, "state") }),
+    resolveProjectIdentity: async (projectPath) => ({ project_root: projectPath, project_id: `project-${path.basename(projectPath)}`, repository_id: "repository-fixture" }),
+    captureProjectState: async (projectPath) => ({ branch: branches.get(projectPath) ?? "", dirty: false, dirty_files: [] })
+  };
+  const registry = createExtensionTools(host, [createSessionTools]);
+  const save = registry.handlers.get("save_session");
+  const resume = registry.handlers.get("resume_session");
+  const paid = await save({ project_path: payments, topic: "Payments webhook", building: "Signature checks on the payment webhook.", next_step: "PAYMENTS: fix the webhook signature test.", worked: [{ item: "payload parser", evidence: "npm test -- payments: 14 passed" }] });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const reported = await save({ project_path: reports, topic: "Reports import", building: "CSV import of the monthly reports.", next_step: "REPORTS: fix the CSV header test." });
+
+  const onPayments = await resume({ project_path: payments });
+  assert.equal(onPayments.session.id, paid.session_id, "the newer reports handoff does not win on the payments branch");
+  assert.equal(onPayments.selection.match, "branch");
+  assert.match(onPayments.briefing, /PAYMENTS: fix the webhook signature test/);
+  assert.doesNotMatch(onPayments.briefing, /REPORTS:/);
+  assert.equal((await resume({ project_path: reports })).session.id, reported.session_id);
+
+  const onMain = await resume({ project_path: checkout });
+  assert.equal(onMain.session, null);
+  assert.equal(onMain.selection.match, "ambiguous");
+  assert.deepEqual(onMain.candidates.map((item) => [item.branch, item.id]), [["reports", reported.session_id], ["payments", paid.session_id]]);
+  assert.equal(onMain.candidates[1].last_verified, "payload parser — npm test -- payments: 14 passed");
+  assert.match(onMain.briefing, /NO HANDOFF FOR BRANCH main/);
+  assert.doesNotMatch(onMain.briefing, /NEXT STEP:/, "no next step is handed over until one is picked");
+  // Picking by id still works from anywhere.
+  const picked = await resume({ project_path: checkout, session_id: paid.session_id });
+  assert.equal(picked.session.id, paid.session_id);
+  assert.equal(picked.selection.match, "requested");
 });
 
 test("list_sessions shows what a repository remembers, and which sessions still have a log to learn from", async (t) => {

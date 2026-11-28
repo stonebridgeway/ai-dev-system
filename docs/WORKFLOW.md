@@ -97,7 +97,7 @@ explicit call.
 | Tool | What it stores | Where |
 | --- | --- | --- |
 | `save_session` | A structured handoff: what you are building, what worked with evidence, what failed and why, file states, blockers, and the exact next step. | `~/.ai-dev/state/sessions/`, projected to `.ai-dev/context/handoff.md` |
-| `resume_session` | Nothing — it reads the latest handoff back as a briefing: what not to retry, blockers, next step, open tasks, git state, and relevant instincts. | — |
+| `resume_session` | Nothing — it reads back, as a briefing, the newest handoff saved on the branch you are on (with handoffs only from several other branches it loads none and lists them to pick by `session_id`): what not to retry, blockers, next step, open tasks, git state, and relevant instincts. | — |
 | `record_decision` | A numbered ADR: title, context, decision, alternatives, consequences. | `.ai-dev/decisions/`, versioned with the code |
 | `record_instinct` | One learned behaviour as "when *trigger*, *action*", with a confidence that rises on repeat observation and decays with time. | `~/.ai-dev/state/instincts.json` |
 | `context_budget_status` | Nothing — it estimates a task's static context against the model window and says when compacting is safe. | — |

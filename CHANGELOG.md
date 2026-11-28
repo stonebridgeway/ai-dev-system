@@ -290,6 +290,16 @@ has it with what each one says.
 
 ### Fixed
 
+- **Session memory across tasks.** Two handoffs saved in one second no longer share a file: the
+  name was the second and the topic's slug, every non-Latin topic slugs to `session`, and the
+  later save replaced the earlier one without a word. The name now carries the session id; files
+  named the old way are still read. `resume_session` and the `session-start` hook load the
+  handoff of the branch they run on, not the repository's newest — the payments worktree no
+  longer gets the reports branch's next step. With no handoff on the branch and handoffs from
+  several other branches, nothing is loaded and each branch's newest comes back as a candidate
+  (branch, topic, next step, last verified step) to pick by `session_id`; a single other branch
+  still resumes, flagged as another branch's. `session-start` orders handoffs by when they were
+  saved, so a months-old hook draft no longer wins over today's handoff.
 - **Install and update.** A fresh install or container passes its own health check, and missing
   BGE-M3 weights are `skipped`, not a failure. A failed setup no longer ends with `Health: ok`.
   `npx` no longer fails silently on Linux x64 where the CUDA provider's download is out of reach.

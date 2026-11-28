@@ -481,6 +481,56 @@ test("hook memory is keyed by repository, so a worktree capture reaches the main
   assert.match(JSON.parse(started.stdout).hookSpecificOutput.additionalContext, /Add rate limiting to the public API/);
 });
 
+test("session-start picks the handoff of the branch it starts on, as resume_session does", async (t) => {
+  // Measured before the fix: with payments saved and reports saved after it,
+  // session-start injected "REPORTS: fix CSV header test" in the payments
+  // worktree, the reports worktree and the main checkout alike; and a 2020
+  // hook draft beside today's handoff won, because hook-*.json sorts after
+  // every timestamped name.
+  const { projectRoot } = await fixture(t);
+  await installAgentHooks({ projectRoot, hooksSourceDir, targets: ["claude"], profile: "standard" });
+  const stateRoot = path.join(path.dirname(projectRoot), "state");
+  const payments = path.join(path.dirname(projectRoot), "worktrees", "payments");
+  const reports = path.join(path.dirname(projectRoot), "worktrees", "reports");
+  runGit(projectRoot, ["worktree", "add", "-q", "-b", "payments", payments]);
+  runGit(projectRoot, ["worktree", "add", "-q", "-b", "reports", reports]);
+  const mainBranch = runGit(projectRoot, ["branch", "--show-current"]);
+  const { resolveProjectIdentity } = await import("./project-identity.mjs");
+  const { SessionStore } = await import("./session-memory.mjs");
+  const { chooseResumeSession } = await import("./resume-selection.mjs");
+  const store = new SessionStore({ stateRoot });
+  const save = async (worktree, branch, topic, nextStep, now) => {
+    const identity = await resolveProjectIdentity(worktree);
+    return store.save({ repositoryId: identity.repository_id, projectId: identity.project_id, projectPath: worktree, branch, topic, building: `${topic}: work in progress.`, next_step: nextStep, now });
+  };
+  await save(payments, "payments", "Payments webhook", "PAYMENTS: fix the webhook signature test.", "2026-11-28T09:00:00.000Z");
+  const saved = await save(reports, "reports", "Reports import", "REPORTS: fix the CSV header test.", "2026-11-28T10:00:00.000Z");
+  await fs.writeFile(path.join(path.dirname(saved.path), "hook-old.json"), JSON.stringify({
+    schema_version: 1, id: "session-hook-old", saved_at: "2020-01-01T00:00:00.000Z", branch: "payments", worktree: payments,
+    source: "hook", confirmed: false, topic: "OLD DRAFT", building: "Requests in this session (1):\n- a request long enough to count", next_step: ""
+  }));
+  const contextIn = (cwd) => JSON.parse(runHook(projectRoot, "session-start.mjs", [], { hook_event_name: "SessionStart", source: "startup", cwd }).stdout).hookSpecificOutput.additionalContext;
+
+  const onPayments = contextIn(payments);
+  assert.match(onPayments, /Next step: PAYMENTS: fix the webhook signature test/);
+  assert.doesNotMatch(onPayments, /REPORTS:|OLD DRAFT/);
+  assert.match(contextIn(reports), /Next step: REPORTS: fix the CSV header test/);
+  const onMain = contextIn(projectRoot);
+  assert.match(onMain, new RegExp(`No handoff for branch ${mainBranch}\\.`));
+  assert.match(onMain, /- reports: Reports import .* — next: REPORTS: fix the CSV header test/);
+  assert.match(onMain, /- payments: Payments webhook .* — next: PAYMENTS: fix the webhook signature test/);
+  assert.doesNotMatch(onMain, /^Next step:/m, "no next step is injected until one is picked");
+
+  // The hook's copy of the rule and the server's choose alike.
+  for (const [cwd, branch] of [[payments, "payments"], [reports, "reports"], [projectRoot, mainBranch]]) {
+    const identity = await resolveProjectIdentity(cwd);
+    const server = chooseResumeSession(await store.list(identity, { limit: 200, substantiveOnly: true }), { branch });
+    const context = contextIn(cwd);
+    if (server.record) assert.ok(context.includes(`Next step: ${server.record.next_step}`), `${branch}: the hook injects the server's choice`);
+    else assert.deepEqual(server.candidates.map((item) => item.branch), ["reports", "payments"]);
+  }
+});
+
 test("cost capture sums a transcript into the usage ledger, once per message", async (t) => {
   const { UsageLedger } = await import("./usage-ledger.mjs");
   const { root, projectRoot } = await fixture(t);

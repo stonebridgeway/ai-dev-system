@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { contextPackFreshness } from "../core/context-compiler.mjs";
+import { chooseResumeSession } from "../core/resume-selection.mjs";
 import {
   FILE_STATUSES,
   HANDOFF_RELATIVE_PATH,
@@ -106,7 +107,7 @@ export function createSessionTools(host) {
       },
       {
         name: "resume_session",
-        description: "Load the latest substantive session handoff for a repository (any of its worktrees, or a specific session id) and return a resume briefing: what not to retry, blockers, next step, open tasks, git state, context-pack freshness, and relevant learned instincts. Records the session-end hook distilled from a transcript come back flagged unconfirmed, with the caveat that their fields are heuristics. Read-only.",
+        description: "Load the session handoff for the branch you are on (the newest substantive one saved on it; with none, the only other branch that has one, flagged as such; with several other branches, none — they come back as candidates to pick by session_id), or a specific session id, from any worktree of the repository, and return a resume briefing: what not to retry, blockers, next step, open tasks, git state, context-pack freshness, and relevant learned instincts. Records the session-end hook distilled from a transcript come back flagged unconfirmed, with the caveat that their fields are heuristics. Read-only.",
         inputSchema: {
           type: "object",
           properties: {
@@ -258,15 +259,18 @@ export function createSessionTools(host) {
         const identity = await host.resolveProjectIdentity(args.project_path);
         // The identity carries both memory keys: sessions saved in a task
         // worktree and in the main checkout share one repository id.
-        const record = args.session_id
-          ? await host.sessionStore.read(identity, args.session_id)
-          : await host.sessionStore.latest(identity);
+        const state = await host.captureProjectState(identity.project_root);
+        // Without a session id the branch decides, not recency: the newest
+        // handoff of a repository may be another task's (resume-selection.mjs).
+        const selection = args.session_id
+          ? { record: await host.sessionStore.read(identity, args.session_id), match: "requested", branch: state.branch || "", candidates: [] }
+          : chooseResumeSession(await host.sessionStore.list(identity, { limit: 200, substantiveOnly: true }), { branch: state.branch || "" });
+        const record = selection.record;
         const history = await host.sessionStore.list(identity, { limit: args.limit_history || 5 });
         // Drafts the agent has not confirmed yet, minus the one it is reading.
         const drafts = (await host.sessionStore.drafts(identity, { limit: 5 })).filter((item) => item.id !== record?.id);
         const tasks = (await host.taskStore.list({ projectPath: identity.project_root, limit: 20 }))
           .filter((task) => ["active", "verified"].includes(task.status));
-        const state = await host.captureProjectState(identity.project_root);
         let freshness = null;
         try {
           const latest = JSON.parse(await fs.readFile(path.join(identity.project_root, ".ai-dev", "context", "latest.json"), "utf8"));
@@ -290,6 +294,8 @@ export function createSessionTools(host) {
           repository_id: identity.repository_id,
           project_path: identity.project_root,
           session: record,
+          selection: { match: selection.match, branch: selection.branch, session_branch: record?.branch ?? "" },
+          candidates: selection.candidates,
           unconfirmed: isHookDraft(record),
           hook_drafts: drafts.map((item) => ({ id: item.id, saved_at: item.saved_at, topic: item.topic, captured_by: item.captured_by || "" })),
           history: history.map((item) => ({ id: item.id, saved_at: item.saved_at, topic: item.topic, task_id: item.task_id, substance_score: item.substance_score, unconfirmed: isHookDraft(item) })),
@@ -297,7 +303,7 @@ export function createSessionTools(host) {
           git: { branch: state.branch || "", dirty: Boolean(state.dirty), dirty_files: state.dirty_files ?? [] },
           context_pack: freshness,
           handoff_path: HANDOFF_RELATIVE_PATH,
-          briefing: renderResumeBriefing({ record, tasks, git: state, freshness, instincts, drafts })
+          briefing: renderResumeBriefing({ record, tasks, git: state, freshness, instincts, drafts, selection })
         };
       },
       async context_budget_status(args) {
