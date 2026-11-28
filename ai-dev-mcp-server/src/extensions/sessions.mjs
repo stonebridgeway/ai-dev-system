@@ -101,7 +101,7 @@ export function createSessionTools(host) {
             client: { type: "string", description: "claude-code, cursor, codex, ..." },
             session_id: { type: "string" },
             confirm_hook_draft: { type: "boolean", default: false, description: "Promote the unconfirmed draft the session-end hook captured: fields you leave out are taken from it, the saved record is marked confirmed, and the draft is dropped." },
-            draft_session_id: { type: "string", description: "Which draft to confirm (default: the newest). Only read when confirm_hook_draft is true." }
+            draft_session_id: { type: "string", description: "Which draft to confirm (default: the newest of the branch you are on; a draft of another branch is confirmed only when named here). Only read when confirm_hook_draft is true." }
           }
         }
       },
@@ -184,7 +184,7 @@ export function createSessionTools(host) {
           next_step: drafts
             ? `${drafts} unconfirmed hook draft(s): confirm one with save_session(confirm_hook_draft: true) or ignore it.`
             : sessions.length
-              ? "resume_session loads the newest substantive handoff in full."
+              ? "resume_session loads the handoff of the branch you are on in full."
               : "No handoffs yet: save_session writes one, and the session-end hook drafts one when you forget."
         };
       },
@@ -194,13 +194,30 @@ export function createSessionTools(host) {
         // Confirming a draft is what turns a hook capture into memory the next
         // session may act on: the agent's fields win, the draft fills the rest,
         // and the draft file goes away so nothing is offered as unconfirmed twice.
-        const draft = args.confirm_hook_draft
-          ? args.draft_session_id
-            ? await host.sessionStore.read(identity, args.draft_session_id)
-            : (await host.sessionStore.drafts(identity, { limit: 1 }))[0] ?? null
-          : null;
+        //
+        // Without an id the draft is this branch's (or one that recorded no
+        // branch, as 2.x drafts did): the repository's newest could be another
+        // task's, and confirming it would copy that branch's fields into this
+        // handoff and delete the draft its own branch still needs. A draft of
+        // another branch is confirmed only when named by draft_session_id.
+        const branch = state.branch || "";
+        let draft = null;
+        let otherBranchDrafts = [];
+        if (args.confirm_hook_draft && args.draft_session_id) {
+          draft = await host.sessionStore.read(identity, args.draft_session_id);
+        } else if (args.confirm_hook_draft) {
+          const drafts = await host.sessionStore.drafts(identity, { limit: 200 });
+          const ours = (item) => !branch || !item.branch || item.branch === branch;
+          draft = drafts.find(ours) ?? null;
+          otherBranchDrafts = drafts.filter((item) => !ours(item)).slice(0, 5)
+            .map((item) => ({ id: item.id, branch: item.branch, saved_at: item.saved_at, topic: item.topic }));
+        }
         if (args.draft_session_id && draft && !isHookDraft(draft)) {
           throw new Error(`Session ${draft.id} is not an unconfirmed hook draft.`);
+        }
+        const elsewhere = otherBranchDrafts.map((item) => `${item.id} [${item.branch}]`).join(", ");
+        if (!draft && otherBranchDrafts.length && !String(args.topic ?? "").trim() && !String(args.building ?? "").trim()) {
+          throw new Error(`No unconfirmed hook draft on branch ${branch} to fill this handoff from. Drafts of other branches are not taken without draft_session_id: ${elsewhere}. Name one, or give topic or building.`);
         }
         const input = withDraft(args, draft);
         const saved = await host.sessionStore.save({
@@ -248,8 +265,11 @@ export function createSessionTools(host) {
           markdown: renderHandoffMarkdown(saved.record),
           checkpoint,
           confirmed_draft: draft ? { id: draft.id, discarded } : null,
+          ...(otherBranchDrafts.length && !draft ? { other_branch_drafts: otherBranchDrafts } : {}),
           next_step: args.confirm_hook_draft && !draft
-            ? "No unconfirmed hook draft was found for this repository; the handoff was saved as written."
+            ? otherBranchDrafts.length
+              ? `No unconfirmed hook draft on branch ${branch}; the handoff was saved as written, and the drafts of other branches were left as they are: ${elsewhere}. Confirm one of them with draft_session_id.`
+              : "No unconfirmed hook draft was found for this repository; the handoff was saved as written."
             : saved.record.next_step
               ? "Safe to compact or end the session; resume_session restores this handoff."
               : "Record an exact next step so the next session does not have to rediscover it."

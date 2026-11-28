@@ -299,7 +299,10 @@ has it with what each one says.
   several other branches, nothing is loaded and each branch's newest comes back as a candidate
   (branch, topic, next step, last verified step) to pick by `session_id`; a single other branch
   still resumes, flagged as another branch's. The context pack `begin_task` and
-  `compile_project_context` compile chooses its handoff the same way. `session-start` orders handoffs by when they were
+  `compile_project_context` compile chooses its handoff the same way, and
+  `save_session(confirm_hook_draft)` without `draft_session_id` confirms only a draft of the branch
+  it runs on — it took the repository's newest, copied another branch's fields into this handoff
+  and deleted that branch's draft. `session-start` orders handoffs by when they were
   saved, so a months-old hook draft no longer wins over today's handoff.
 - **Search index ownership.** A claim on the shared index file that is there but fails to read
   for a moment — on Windows a scanner or the removal of the claim's draft link can refuse the open

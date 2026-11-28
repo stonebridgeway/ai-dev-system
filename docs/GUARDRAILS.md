@@ -50,7 +50,8 @@ What the session-end hook captures is a draft, not a handoff: its fields are
 heuristics over the transcript, so `resume_session` shows such a record flagged
 unconfirmed, and `save_session` with `confirm_hook_draft: true` is what turns it
 into a real one — your fields win, the draft fills the rest, and the draft is
-dropped.
+dropped. Without `draft_session_id` only a draft of the branch you are on is
+taken: another branch's draft is left for that branch unless you name it.
 
 The cost-capture hook reads the same transcript for a different reason: after
 every response it sums the tokens of the assistant messages that arrived since

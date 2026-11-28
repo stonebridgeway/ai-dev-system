@@ -452,7 +452,9 @@ transcript, so the record carries `confirmed: false` and every reader shows it w
 `resume_session` (`unconfirmed: true`, plus the drafts still pending) and the `session-start`
 context injection. `save_session` with `confirm_hook_draft: true` promotes one: the agent's own
 fields win, the draft fills the rest, the saved record is marked `confirmed` with `confirmed_from`,
-and the draft file is removed.
+and the draft file is removed. Without `draft_session_id` the draft is the newest of the branch the
+call runs on (or one that recorded no branch); another branch's draft is confirmed only when named,
+and is otherwise left in place and listed in `other_branch_drafts`.
 
 Every tool call the dispatcher runs is a `kind: "tool_call"` event in the same ledger: the tool,
 the outcome and the duration, the size of the arguments and of the answer (`bytes_in`,

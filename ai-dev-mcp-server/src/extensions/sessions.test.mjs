@@ -149,6 +149,76 @@ test("resume flags an unconfirmed hook draft; save_session confirms it into a re
   await assert.rejects(registry.handlers.get("save_session")({ project_path: projectRoot, confirm_hook_draft: true, draft_session_id: confirmed.session_id, topic: "x" }), /is not an unconfirmed hook draft/);
 });
 
+test("confirming a draft without an id takes this branch's draft, never another branch's", async (t) => {
+  // Measured before the fix through the stdio server and the real session-end
+  // hook: the only draft was the reports branch's; save_session(confirm_hook_draft)
+  // from payments wrote topic "REPORTS: import the monthly CSV export" and
+  // src/csv.js into the payments handoff, and deleted the reports draft.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-tools-draft-branch-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const payments = path.join(root, "wt-payments");
+  const reports = path.join(root, "wt-reports");
+  const branches = new Map([[payments, "payments"], [reports, "reports"]]);
+  const stateRoot = path.join(root, "state");
+  const host = {
+    taskStore: { read: async () => { throw new Error("no task"); }, list: async () => [], checkpoint: async () => ({}) },
+    sessionStore: new SessionStore({ stateRoot }),
+    resolveProjectIdentity: async (projectPath) => ({ project_root: projectPath, project_id: `project-${path.basename(projectPath)}`, repository_id: "repository-fixture" }),
+    captureProjectState: async (projectPath) => ({ branch: branches.get(projectPath) ?? "", dirty: false, dirty_files: [] })
+  };
+  const registry = createExtensionTools(host, [createSessionTools]);
+  const save = registry.handlers.get("save_session");
+  const draftPath = path.join(stateRoot, "sessions", "repository-fixture", "hook-rep1.json");
+  await fs.mkdir(path.dirname(draftPath), { recursive: true });
+  await fs.writeFile(draftPath, JSON.stringify({
+    id: "session-hook-rep1", saved_at: "2026-11-28T10:00:00.000Z", repository_id: "repository-fixture", branch: "reports", worktree: reports,
+    source: "hook", confirmed: false, captured_by: "stop", topic: "REPORTS: import the monthly CSV export",
+    building: "Requests in this session (2):\n- REPORTS: import the monthly CSV export\n- REPORTS: now the header test",
+    files: [{ path: "src/csv.js", status: "in_progress", notes: "touched this session (hook capture)" }], next_step: ""
+  }));
+  const exists = () => fs.access(draftPath).then(() => true, () => false);
+
+  // Nothing of its own to fill from: refused, and said why.
+  await assert.rejects(save({ project_path: payments, confirm_hook_draft: true, next_step: "PAYMENTS: fix the webhook signature test." }),
+    /No unconfirmed hook draft on branch payments .* not taken without draft_session_id: session-hook-rep1 \[reports\]/);
+  assert.equal(await exists(), true);
+
+  // With fields of its own: saved as written, the reports draft untouched.
+  const written = await save({ project_path: payments, confirm_hook_draft: true, topic: "Payments webhook", next_step: "PAYMENTS: fix the webhook signature test." });
+  assert.equal(written.confirmed_draft, null);
+  assert.deepEqual(written.other_branch_drafts.map((item) => [item.id, item.branch]), [["session-hook-rep1", "reports"]]);
+  assert.match(written.next_step, /left as they are: session-hook-rep1 \[reports\]\. Confirm one of them with draft_session_id/);
+  assert.equal(await exists(), true, "the reports draft stays for the reports branch");
+  const stored = JSON.parse(await fs.readFile(written.path, "utf8"));
+  assert.deepEqual([stored.branch, stored.topic, stored.files, stored.confirmed_from], ["payments", "Payments webhook", [], ""]);
+  assert.doesNotMatch(JSON.stringify(stored), /REPORTS|csv\.js/);
+
+  // On its own branch the draft is confirmed as before.
+  const own = await save({ project_path: reports, confirm_hook_draft: true, next_step: "REPORTS: fix the CSV header test." });
+  assert.deepEqual(own.confirmed_draft, { id: "session-hook-rep1", discarded: true });
+  assert.match(own.markdown, /src\/csv\.js/);
+  assert.equal(await exists(), false);
+});
+
+test("a draft of another branch is confirmed when it is named", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-tools-draft-named-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const stateRoot = path.join(root, "state");
+  const host = {
+    taskStore: { read: async () => { throw new Error("no task"); }, list: async () => [], checkpoint: async () => ({}) },
+    sessionStore: new SessionStore({ stateRoot }),
+    resolveProjectIdentity: async (projectPath) => ({ project_root: projectPath, project_id: "project-named", repository_id: "repository-fixture" }),
+    captureProjectState: async () => ({ branch: "payments", dirty: false, dirty_files: [] })
+  };
+  const registry = createExtensionTools(host, [createSessionTools]);
+  const draftPath = path.join(stateRoot, "sessions", "repository-fixture", "hook-rep2.json");
+  await fs.mkdir(path.dirname(draftPath), { recursive: true });
+  await fs.writeFile(draftPath, JSON.stringify({ id: "session-hook-rep2", saved_at: "2026-11-28T10:00:00.000Z", branch: "reports", source: "hook", confirmed: false, topic: "Moved over on purpose", building: "Requests in this session (2):\n- one\n- two", next_step: "" }));
+  const moved = await registry.handlers.get("save_session")({ project_path: path.join(root, "p"), confirm_hook_draft: true, draft_session_id: "session-hook-rep2", next_step: "Carry it on here." });
+  assert.deepEqual(moved.confirmed_draft, { id: "session-hook-rep2", discarded: true });
+  assert.match(moved.markdown, /Moved over on purpose/);
+});
+
 test("a handoff saved in a task worktree resumes from the main checkout", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "session-tools-worktree-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
