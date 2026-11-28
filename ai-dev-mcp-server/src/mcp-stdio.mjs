@@ -4131,7 +4131,7 @@ async function buildProjectContextPack({
     projectBrief: brief,
     projectMap,
     qualityGate,
-    extras: await loadContextExtras({ projectRoot: identity.project_root, stateRoot: taskStateRoot, repositoryId: identity.repository_id, projectId: identity.project_id, task, stack: detected.stack }),
+    extras: await loadContextExtras({ projectRoot: identity.project_root, stateRoot: taskStateRoot, repositoryId: identity.repository_id, projectId: identity.project_id, branch: projectState?.branch || "", task, stack: detected.stack }),
     maxSourceFiles,
     maxChars
   });

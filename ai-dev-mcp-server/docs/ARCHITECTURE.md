@@ -382,8 +382,9 @@ pack without the context compiler knowing it exists. A provider takes the same i
 `null` or `{ id, title, markdown, items }`:
 
 - `decisions` — recent records from `<projectRoot>/.ai-dev/decisions`.
-- `handoff` — the newest substantive session: next step, blockers, and approaches that already
-  failed, tagged with their age so a stale handoff is not trusted blindly.
+- `handoff` — the substantive session of the branch being worked on, chosen as `resume_session`
+  chooses (`core/resume-selection.mjs`; with handoffs only from several other branches, those are
+  listed to pick instead): next step, blockers, and approaches that already failed, tagged with their age so a stale handoff is not trusted blindly.
 - `instincts` — learned preferences that pass the relevance filter for this project and task.
 
 Providers must be cheap, read-only, and must not throw. A provider that fails is reported as an

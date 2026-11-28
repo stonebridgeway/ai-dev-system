@@ -104,7 +104,7 @@ explicit call.
 | `list_sessions` | Nothing — it lists the handoffs a repository has, newest first, marking the unconfirmed hook drafts and the sessions whose observation log is still on disk. | — |
 | `propose_instincts` | Candidate instincts read out of one session's observation log, stored as `proposed` until confirmed. | `~/.ai-dev/state/instincts.json` |
 
-Decisions, the newest handoff, and instincts above 70% confidence are folded
+Decisions, the handoff of the branch you are on (chosen as `resume_session` chooses), and instincts above 70% confidence are folded
 into the context pack that `begin_task` compiles, so the next session sees them
 without asking. Sessions and instincts live in your home directory (per user);
 decisions live in the repository (per project, reviewable in a pull request).

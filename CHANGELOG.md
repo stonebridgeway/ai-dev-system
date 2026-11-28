@@ -298,7 +298,8 @@ has it with what each one says.
   longer gets the reports branch's next step. With no handoff on the branch and handoffs from
   several other branches, nothing is loaded and each branch's newest comes back as a candidate
   (branch, topic, next step, last verified step) to pick by `session_id`; a single other branch
-  still resumes, flagged as another branch's. `session-start` orders handoffs by when they were
+  still resumes, flagged as another branch's. The context pack `begin_task` and
+  `compile_project_context` compile chooses its handoff the same way. `session-start` orders handoffs by when they were
   saved, so a months-old hook draft no longer wins over today's handoff.
 - **Search index ownership.** A claim on the shared index file that is there but fails to read
   for a moment — on Windows a scanner or the removal of the claim's draft link can refuse the open

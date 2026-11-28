@@ -144,7 +144,7 @@ async function beginTask(host, {
     projectBrief: brief,
     projectMap,
     qualityGate,
-    extras: await loadContextExtras({ projectRoot, stateRoot: host.taskStateRoot, repositoryId: identity.repository_id, projectId: identity.project_id, task, stack: detected.stack }),
+    extras: await loadContextExtras({ projectRoot, stateRoot: host.taskStateRoot, repositoryId: identity.repository_id, projectId: identity.project_id, branch: baseline?.branch || "", task, stack: detected.stack }),
     maxSourceFiles: 12,
     maxChars: 20_000
   });

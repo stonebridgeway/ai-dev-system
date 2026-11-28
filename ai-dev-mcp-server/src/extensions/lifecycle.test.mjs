@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createExtensionTools } from "../tool-extensions.mjs";
+import { SessionStore } from "../core/session-memory.mjs";
 import { createLifecycleTools } from "./lifecycle.mjs";
 
 /**
@@ -126,6 +130,36 @@ test("begin_task routes at most three skills and compiles a bounded context pack
   assert.equal(begin.project.canonical_project_path, "/repo/atlas");
   assert.equal(begun.next_actions.length, 4);
   assert.match(begun.next_actions[0], /Confirm or refine acceptance criteria/);
+});
+
+test("begin_task hands each branch its own handoff, and the main checkout a choice", async (t) => {
+  // Measured before the fix through the stdio server: payments saved, reports
+  // saved after it, and begin_task's context carried "REPORTS:" on payments,
+  // on reports and on main alike — resume_session chose by branch, the
+  // context pack still took the repository's newest.
+  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lifecycle-handoff-"));
+  t.after(() => fs.rm(stateRoot, { recursive: true, force: true }));
+  const store = new SessionStore({ stateRoot });
+  const scope = { repositoryId: "repo-1", projectId: "project-1", projectPath: "/repo/atlas" };
+  await store.save({ ...scope, branch: "payments", topic: "Payments", building: "Payment webhook signature checks.", next_step: "PAYMENTS: fix the webhook signature test.", failed: [{ approach: "Skipping the signature", reason: "breaks replay protection" }], now: "2026-11-28T09:00:00.000Z" });
+  await store.save({ ...scope, branch: "reports", topic: "Reports", building: "CSV import of the monthly reports.", next_step: "REPORTS: fix the CSV header test.", blockers: ["Need a sample export"], now: "2026-11-28T10:00:00.000Z" });
+  const begin = async (branch) => {
+    const { registry } = createFixture({ host: { taskStateRoot: stateRoot, captureProjectState: async () => ({ branch }) } });
+    return (await call(registry, "begin_task", { project_path: "/repo/atlas", task: "Continue the work" })).context.compiled_context;
+  };
+  const onPayments = await begin("payments");
+  assert.match(onPayments, /Next step: PAYMENTS: fix the webhook signature test/);
+  assert.match(onPayments, /Do not retry: Skipping the signature/);
+  assert.doesNotMatch(onPayments, /REPORTS:|Need a sample export/, "nothing of the reports branch");
+  const onReports = await begin("reports");
+  assert.match(onReports, /Next step: REPORTS: fix the CSV header test/);
+  assert.match(onReports, /Blocker: Need a sample export/);
+  assert.doesNotMatch(onReports, /PAYMENTS:|Skipping the signature/);
+  const onMain = await begin("main");
+  assert.match(onMain, /No handoff for branch main/);
+  assert.match(onMain, /\[reports\] .*REPORTS: fix the CSV header test/);
+  assert.match(onMain, /\[payments\] .*PAYMENTS: fix the webhook signature test/);
+  assert.doesNotMatch(onMain, /Next step:|Do not retry:|Blocker:/, "no one branch's state is handed over until one is picked");
 });
 
 test("a lifecycle answer is the summary; include_details returns the whole record", async () => {
