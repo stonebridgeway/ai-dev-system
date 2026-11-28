@@ -325,8 +325,11 @@ test("the benchmark ages against the cases file the runtime actually reads", asy
   await writeJsonFile(elsewhere, { cases: [] });
   host.skillRoutingEvalCasesPath = elsewhere;
   // Newer than the report the fixture wrote, which is what a person editing
-  // their golden cases produces.
-  const later = new Date(Date.now() + 60_000);
+  // their golden cases produces. The fixture pins the report a minute ahead;
+  // the cases go two minutes ahead. Both at "a minute from now" landed in the
+  // same millisecond on a fast runner, the report read as fresh, and the check
+  // said "ok" where this test expects "fail".
+  const later = new Date(Date.now() + 120_000);
   await fs.utimes(elsewhere, later, later);
 
   const result = await registry.handlers.get("system_health_check")({ include_search_smoke: false });
