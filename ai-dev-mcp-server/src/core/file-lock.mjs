@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./session-spawn.mjs";
 import crypto from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import fs from "node:fs/promises";

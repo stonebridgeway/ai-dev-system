@@ -51,7 +51,7 @@ RUN apt-get update \
     && if getent passwd 1000 >/dev/null && [ "$(getent passwd 1000 | cut -d: -f1)" != "node" ]; then userdel --remove "$(getent passwd 1000 | cut -d: -f1)"; fi \
     && if getent group 1000 >/dev/null && [ "$(getent group 1000 | cut -d: -f1)" != "node" ]; then groupdel "$(getent group 1000 | cut -d: -f1)"; fi \
     && groupadd --gid 1000 node \
-    && useradd --uid 1000 --gid node --create-home --home-dir /home/node --shell /bin/sh node \
+    && useradd --uid 1000 --gid node --create-home --base-dir /home --shell /bin/sh node \
     && git config --system --add safe.directory '*'
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

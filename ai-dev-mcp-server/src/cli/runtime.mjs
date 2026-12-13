@@ -5,7 +5,7 @@
  * what `scripts/ai-dev.mjs` did, under the one CLI. (`backup` and `restore`
  * are in `backup.mjs`.)
  */
-import { spawn } from "node:child_process";
+import { spawn } from "../core/session-spawn.mjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { EXIT, parseCommandLine } from "../core/cli-args.mjs";

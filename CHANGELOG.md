@@ -290,6 +290,10 @@ has it with what each one says.
 
 ### Fixed
 
+- **Child processes in the daemon.** Tools pass the client's environment to child
+  processes explicitly, including on Node versions that inherit the daemon's native
+  environment when no environment is supplied.
+
 - **Session memory across tasks.** Two handoffs saved in one second no longer share a file: the
   name was the second and the topic's slug, every non-Latin topic slugs to `session`, and the
   later save replaced the earlier one without a word. The name now carries the session id; files

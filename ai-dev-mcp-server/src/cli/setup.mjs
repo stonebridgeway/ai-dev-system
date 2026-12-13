@@ -19,7 +19,7 @@
  */
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn } from "../core/session-spawn.mjs";
 import { CliUsageError, EXIT, parseCommandLine } from "../core/cli-args.mjs";
 import { legacyDenseNotes } from "../core/dense-backend.mjs";
 import { describeDenseCoverage, firstRunSucceeded, renderFirstRunReport } from "../core/first-run.mjs";

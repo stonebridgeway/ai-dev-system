@@ -382,10 +382,10 @@ const scoped = new WeakSet();
  * before it loads the server; a process without sessions is never changed.
  *
  * Reading, writing, listing and spreading `process.env` all go to the
- * session's environment, and so does a child process started without an
- * `env` of its own. What reads the system's environment directly — native
- * code, a worker thread's copy, `os.tmpdir()` on macOS and Linux (on Windows
- * it reads `process.env.TEMP`, so the session's) — sees the daemon's.
+ * session's environment. Use session-spawn.mjs for child processes because
+ * Node may otherwise inherit the native environment directly. Native
+ * code, a worker thread's copy and `os.tmpdir()` on macOS and Linux see
+ * the daemon's environment. On Windows `os.tmpdir()` reads the session's TEMP.
  *
  * Two things a session cannot change: `structuredClone(process.env)` throws,
  * as for any proxy (spread it first); and a module evaluated for the first

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn } from "./session-spawn.mjs";
 import process from "node:process";
 
 function terminateProcessTree(child) {

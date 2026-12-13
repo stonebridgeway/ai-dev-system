@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "./session-spawn.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -136,6 +136,20 @@ test("a child process started in a session, without an env of its own, gets the 
   } finally {
     delete process.env.ONLY_DAEMON;
   }
+});
+
+test("parallel children see only their own session or the explicit environment", async () => {
+  scopeProcessEnvironment();
+  const probe = (value, env) => runInSession(environmentObject({ ...process.env, AI_DEV_SESSION_PROBE: value }), () => {
+    const child = spawn(process.execPath, ["-e", "process.stdout.write(process.env.AI_DEV_SESSION_PROBE ?? 'none')"], { env, windowsHide: true });
+    return new Promise((resolve, reject) => {
+      let output = "";
+      child.stdout.on("data", (chunk) => { output += chunk; });
+      child.on("error", reject);
+      child.on("close", (code) => code === 0 ? resolve(output) : reject(new Error(`probe exited ${code}`)));
+    });
+  });
+  assert.deepEqual(await Promise.all([probe("first"), probe("second"), probe("third", {})]), ["first", "second", "none"]);
 });
 
 test("the identity a build carries is where the data is, resolved as the server resolves it", () => {

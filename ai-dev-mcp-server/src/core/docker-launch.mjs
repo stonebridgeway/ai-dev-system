@@ -28,7 +28,7 @@
  * uid 1000 with the image's umask is another user's to read, and one the hooks
  * wrote is not the server's to append to.
  */
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./session-spawn.mjs";
 import crypto from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
 import path from "node:path";

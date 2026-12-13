@@ -9,7 +9,7 @@
  * too. This adds the optional steps and runs the plan; asking a person and
  * printing is the caller's.
  */
-import { spawn } from "node:child_process";
+import { spawn } from "./session-spawn.mjs";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";

@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { spawn } from "node:child_process";
+import { spawn } from "./core/session-spawn.mjs";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { execFileWithInput } from "./core/input-process-runner.mjs";
