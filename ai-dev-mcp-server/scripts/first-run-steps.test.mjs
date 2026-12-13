@@ -282,7 +282,7 @@ test("after a pull that changed skills, the dense vectors in the index are still
   await rebuildIndex({ vaultRoot: root, indexPath, denseEmbeddings: true, suppliedVectors: vectors, denseBackend: "onnx", denseRevision: "abc123", denseDtype: "int8" });
   const catalog = path.join(root, "03-skills-catalog");
   const past = new Date(Date.now() - 120_000);
-  for (const relative of ["sources/custom/kept/SKILL.md", "sources/custom/kept", "sources/custom", "sources"]) await fs.utimes(path.join(catalog, relative), past, past);
+  for (const relative of ["registries/skills.index.json", "sources/custom/kept/SKILL.md", "sources/custom/kept", "sources/custom", "sources"]) await fs.utimes(path.join(catalog, relative), past, past);
   // The pull rewrites the skill: the registry is out of date.
   await fs.writeFile(path.join(catalog, "sources/custom/kept/SKILL.md"), "# kept, pulled\n");
   let asked = 0;

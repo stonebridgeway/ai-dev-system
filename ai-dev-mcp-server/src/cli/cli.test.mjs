@@ -298,7 +298,7 @@ test("in the image on the host's behalf, clients install --docker makes no folde
   const state = path.join(home, ".ai-dev", "state");
   await fs.mkdir(state, { recursive: true }); // bootstrap.sh made it on the host and mounted it
   const projects = path.join(home, "not-mounted", "projects");
-  const flags = ["--docker", "--image=example/ai-dev:3", `--projects=${projects}`, `--state=${state}`, `--home=${home}`, "--platform=linux", "--docker-command=/usr/bin/docker"];
+  const flags = ["--docker", "--image=example/ai-dev:3", `--projects=${projects}`, `--state=${state}`, `--home=${home}`, "--docker-command=/usr/bin/docker"];
   // The image's own environment: AI_DEV_RUNTIME=docker, and an AI_DEV_STATE_ROOT that is not the host's.
   const env = homeEnv(home, { AI_DEV_RUNTIME: "docker", AI_DEV_STATE_ROOT: "/data/runtime-home/.ai-dev/state" });
   const shared = await runNode([cli, "clients", "install", ...flags, "--shared-state=yes", "--json"], { env });
@@ -306,7 +306,7 @@ test("in the image on the host's behalf, clients install --docker makes no folde
   await assert.rejects(fs.access(projects), /ENOENT/, "the projects folder is the host's to make: the image's root is read-only");
   const args = readJsonc(await fs.readFile(path.join(home, ".cursor", "mcp.json"), "utf8")).mcpServers["ai-dev"].args;
   assert.ok(args.includes(`type=bind,source=${state},target=/ai-dev-state`), args.join(" "));
-  assert.ok(args.includes(`type=bind,source=${projects},target=${projects}`));
+  assert.ok(args.includes(`type=bind,source=${projects},target=${process.platform === "win32" ? "/workspace" : projects}`));
   await fs.access(path.join(state, "mcp-clients.json"));
 
   const apart = await runNode([cli, "clients", "install", ...flags, "--shared-state=no", "--json"], { env });
@@ -326,7 +326,7 @@ test("in the image on the host's behalf, clients install --docker makes no folde
 test("on the host, the state folder of a Docker entry is the hooks' one: AI_DEV_STATE_ROOT first", async (t) => {
   const home = await tempDir(t);
   const elsewhere = path.join(home, "elsewhere", "state");
-  const entry = await runNode([cli, "clients", "entry", "cursor", "--docker", "--image=x", "--platform=darwin", `--projects=${path.join(home, "p")}`], { env: homeEnv(home, { AI_DEV_STATE_ROOT: elsewhere }) });
+  const entry = await runNode([cli, "clients", "entry", "cursor", "--docker", "--image=x", `--platform=${process.platform === "win32" ? "win32" : "darwin"}`, `--projects=${path.join(home, "p")}`], { env: homeEnv(home, { AI_DEV_STATE_ROOT: elsewhere }) });
   assert.equal(entry.code, 0, entry.stderr);
   assert.ok(JSON.parse(entry.stdout).args.includes(`type=bind,source=${elsewhere},target=/ai-dev-state`), entry.stdout);
 });
@@ -390,10 +390,12 @@ test("clients doctor names where a gone model link leads, and its advice writes 
   assert.doesNotMatch(`${linked.stdout}${moved.stdout}`, /no-such/, "the entry was not started");
 });
 
-// The command a doctor's advice gives, as the words a POSIX shell reads in it: each one bare, or quoted whole.
+// The command a doctor's advice gives, as words the current platform's shell reads: each one bare, or quoted whole.
 function adviceWords(stdout) {
   const command = /`(ai-dev clients install [^`]*)`/.exec(stdout)?.[1];
   assert.ok(command, stdout);
+  if (process.platform === "win32") return [...command.matchAll(/"([^"]*)"|'((?:[^']|'')*)'|(\S+)/g)]
+    .map(([, double, single, bare]) => double ?? single?.replaceAll("''", "'") ?? bare);
   return [...command.matchAll(/'((?:[^']|'\\'')*)'|(\S+)/g)].map((match) => (match[1] === undefined ? match[2] : match[1].replaceAll("'\\''", "'")));
 }
 
