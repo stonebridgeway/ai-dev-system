@@ -85,11 +85,13 @@ jobs:
         working-directory: ai-dev-mcp-server
         run: npm run dense:doctor
 
-      # The gated inference test: width, norm, and that a translation pair is
-      # closer than two unrelated sentences. It skips everywhere else.
+      # Use the model installed above. The ordinary test preload deliberately
+      # redirects model lookup to an empty, isolated directory.
       - name: Inference test
         working-directory: ai-dev-mcp-server
-        run: node --import ./test/setup.mjs --test src/core/dense-onnx-inference.test.mjs
+        env:
+          AI_DEV_REQUIRE_ONNX_INFERENCE: "1"
+        run: node --test src/core/dense-onnx-inference.test.mjs
 
       - name: Measure
         working-directory: ai-dev-mcp-server
