@@ -308,6 +308,9 @@ has it with what each one says.
   for a moment — on Windows a scanner or the removal of the claim's draft link can refuse the open
   — is read again for up to 200 ms. Taken at once as unreadable, it made a starting process name
   no owner, and the owner itself move off its own index into a file of its own.
+  Windows can copy the bundled notes with their timestamps intact. When a 2.x index also
+  contains personal notes missing from that copy, the bundled notes alone no longer let
+  the copy take the original vault's index.
 - **Release tags.** The three release workflows check, before they build, that a `v*` tag is the
   version of the server's and the app's `package.json` and of their lockfiles
   (`scripts/release-version-check.mjs`): a tag on a commit whose packages say another version

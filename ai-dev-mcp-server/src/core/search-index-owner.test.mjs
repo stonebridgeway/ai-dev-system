@@ -172,6 +172,27 @@ test("a vault holding only some of the index's notes is not the one it was built
   assert.equal(vaultIndexPath({ dir: noNotes, vaultRoot: seedCopy }).reason, "claimed");
 });
 
+test("a partial copy containing only 2.x seed notes cannot claim the index even with original timestamps", needsSqlite, (t) => {
+  const root = tempRoot(t);
+  const owner = path.join(root, "vault-a");
+  const copy = path.join(root, "vault-b");
+  const dir = path.join(root, "index");
+  const seed = "02-knowledge/README.md";
+  const own = "02-knowledge/mine.md";
+  // The actual 2.x file, including the final newline, as recorded by seed-history.json.
+  note(owner, seed, 3600, "# Local Knowledge\n\nThis directory starts clean. Project summaries and task records are created only from repositories\nthat the local user explicitly mounts into the container.\n");
+  note(owner, own);
+  earlierIndex(path.join(dir, DEFAULT_INDEX_FILE), { builtFrom: owner, notes: [seed, own] });
+  fs.cpSync(owner, copy, { recursive: true, preserveTimestamps: true, filter: (file) => file !== path.join(owner, own) });
+  assert.equal(noteIdentity(copy, seed).mtime, noteIdentity(owner, seed).mtime);
+  assert.equal(vaultIndexPath({ dir, vaultRoot: copy }).reason, "another-vault");
+  assert.equal(vaultIndexPath({ dir, vaultRoot: owner }).reason, "claimed");
+
+  const seedOnly = path.join(root, "seed-only");
+  earlierIndex(path.join(seedOnly, DEFAULT_INDEX_FILE), { builtFrom: owner, notes: [seed] });
+  assert.equal(vaultIndexPath({ dir: seedOnly, vaultRoot: copy }).reason, "claimed");
+});
+
 test("the notes the server writes itself do not tell whose vault an index is: a set-up vault cloned again into its folder keeps it", needsSqlite, (t) => {
   const root = tempRoot(t);
   const owner = path.join(root, "vault-a");

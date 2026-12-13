@@ -26,6 +26,7 @@ import process from "node:process";
 import { isGeneratedVaultFile } from "./generated-vault-files.mjs";
 import { noteIdentity } from "./search-documents.mjs";
 import { loadSqlite, sqliteSupport } from "./search-sqlite.mjs";
+import { SEED_HISTORY_FILE, seedHistoryKey } from "./seed-sync.mjs";
 import { canonicalFolder } from "./session-env.mjs";
 
 /** The index file a runtime home has always had. */
@@ -110,6 +111,22 @@ function claim(claimFile, vaultRoot) {
 const SAMPLE_NOTES = 200;
 
 /**
+ * Windows can preserve timestamps when copying the public seed. A partial
+ * match needs evidence beyond files every 2.x installation shipped.
+ * @param {string[]} keys - History keys of the matching notes.
+ * @returns {boolean}
+ */
+function hasPersonalNote(keys) {
+  try {
+    const shipped = new Set(JSON.parse(fs.readFileSync(SEED_HISTORY_FILE, "utf8")).pairs);
+    return keys.some((key) => !shipped.has(key));
+  } catch {
+    // Without the history, do not claim a partial match for another vault.
+    return false;
+  }
+}
+
+/**
  * Which vault an index file not yet claimed was built from, as far as it
  * says: `this`, `another`, or `unknown` — no documents to tell by, or not an
  * index at all, which the search runtime sets aside and builds again.
@@ -156,14 +173,18 @@ export function indexOriginDetail(file, vaultRoot, same) {
     if (!notes.length) return { verdict: "unknown", sampled: 0 };
     let identical = 0;
     let unchanged = 0;
+    let missing = false;
+    const matchingKeys = [];
     let first;
     for (const row of notes) {
       const note = noteIdentity(vaultRoot, String(row.path));
       if (!note || note.contentHash !== row.content_hash) {
+        if (!note) missing = true;
         first ??= { path: String(row.path), why: note ? "content differs" : "missing or unreadable" };
         continue;
       }
       identical += 1;
+      matchingKeys.push(seedHistoryKey(String(row.path), note.textHash));
       if (Math.abs(note.mtime - Number(row.mtime)) < 1e-6) unchanged += 1;
       else first ??= { path: String(row.path), why: `modified: ${note.mtime} here, ${row.mtime} in the index` };
     }
@@ -176,7 +197,8 @@ export function indexOriginDetail(file, vaultRoot, same) {
     // is another, whichever way they came. A copy of the whole vault cannot be
     // told from it: whichever starts first takes the index, which is right
     // for its notes, and the other builds its own.
-    const verdict = unchanged * 2 >= notes.length || identical === notes.length ? "this" : "another";
+    const sameFiles = unchanged * 2 >= notes.length && (!missing || hasPersonalNote(matchingKeys));
+    const verdict = sameFiles || identical === notes.length ? "this" : "another";
     return { verdict, sampled: notes.length, identical, unchanged, ...(first ? { first } : {}) };
   } catch (error) {
     return { verdict: "unknown", error: error instanceof Error ? error.message : String(error) };

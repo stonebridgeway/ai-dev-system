@@ -346,11 +346,11 @@ function noteDoc(filePath, rel, name) {
  *
  * @param {string} vaultRoot
  * @param {string} rel - The note's path in the vault, with `/`.
- * @returns {{ contentHash: string, mtime: number } | null}
+ * @returns {{ contentHash: string, mtime: number, textHash: string } | null}
  */
 export function noteIdentity(vaultRoot, rel) {
   const doc = noteDoc(path.join(vaultRoot, ...rel.split("/")), rel, rel.slice(rel.lastIndexOf("/") + 1));
-  return doc ? { contentHash: doc.content_hash, mtime: doc.mtime } : null;
+  return doc ? { contentHash: doc.content_hash, mtime: doc.mtime, textHash: sha("sha256", doc.body) } : null;
 }
 
 /**
