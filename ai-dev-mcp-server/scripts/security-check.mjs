@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { verifyLocalDesktopAdapter } from "./security-local-adapter.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const findings = [];
@@ -40,15 +41,19 @@ if (hasDesktop) {
   const desktopLock = JSON.parse(await fs.readFile(path.join(desktopRoot, "package-lock.json"), "utf8"));
   const pinned = { ...desktopManifest.dependencies, ...desktopManifest.devDependencies, ...desktopManifest.optionalDependencies };
   for (const [name, range] of Object.entries(pinned)) {
+    if (name === "rimraf" && range === "file:scripts/temp-cleanup") continue;
     if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(range))) findings.push(`desktop: dependency "${name}" must use an exact version, found "${range}".`);
     const locked = desktopLock.packages?.[`node_modules/${name}`];
     if (locked?.version !== range) findings.push(`desktop: dependency "${name}" lock mismatch: ${locked?.version ?? "missing"} != ${range}.`);
   }
   for (const [packagePath, metadata] of Object.entries(desktopLock.packages ?? {})) {
     if (!packagePath) continue;
+    // This one fixed first-party file link is verified by local file hashes below.
+    if (packagePath === "node_modules/rimraf") continue;
     if (metadata.resolved && !String(metadata.resolved).startsWith("https://registry.npmjs.org/")) findings.push(`desktop/${packagePath}: dependency is not pinned to the npm HTTPS registry.`);
     if (metadata.resolved && !metadata.integrity) findings.push(`desktop/${packagePath}: resolved dependency has no integrity hash.`);
   }
+  findings.push(...await verifyLocalDesktopAdapter(desktopRoot, desktopManifest, desktopLock));
 }
 
 // `hooks/` ships into other people's repositories: a key there would travel with them.
