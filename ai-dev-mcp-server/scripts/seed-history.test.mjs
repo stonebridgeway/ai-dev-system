@@ -12,6 +12,8 @@ test("the shipped seed history is what git says for the 2.x line", { skip }, asy
   const shipped = JSON.parse(await fs.readFile(SEED_HISTORY_FILE, "utf8"));
   const computed = await computeSeedHistory();
   assert.equal(shipped.base, SEED_HISTORY_BASE);
+  assert.equal(computed.first, shipped.first);
+  assert.equal(computed.last, shipped.last);
   assert.deepEqual(shipped.pairs, computed.pairs, "run `node scripts/seed-history.mjs --write`");
 });
 

@@ -99,9 +99,13 @@ export async function computeSeedHistory(base = SEED_HISTORY_BASE) {
   if (!hasSeedHistory(base)) {
     throw new Error(`This clone does not have the history of ${base}: run \`git fetch --unshallow\` (or fetch that commit) first.`);
   }
-  const commits = git(["log", "--format=%H %h %ad", "--date=short", base, "--", SEED]).trim().split("\n").filter(Boolean);
+  const commits = git(["log", "--format=%H %ad", "--date=short", base, "--", SEED]).trim().split("\n").filter(Boolean);
   const keys = seedKeys(commits.map((line) => line.split(" ")[0]));
-  const [last, first] = [commits[0], commits.at(-1)].map((line) => line.split(" ").slice(1).join(" "));
+  // Git's %h depends on object count and core.abbrev, even for the same base.
+  const [last, first] = [commits[0], commits.at(-1)].map((line) => {
+    const [sha, date] = line.split(" ");
+    return `${sha.slice(0, 7)} ${date}`;
+  });
   return {
     schema_version: 1,
     $comment: "Every (path, sha256) a commit of docker/public-seed reachable from `base` held: what a 2.x volume's `cp -n` can have left. Written by scripts/seed-history.mjs; read by src/core/seed-sync.mjs.",

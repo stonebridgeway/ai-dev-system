@@ -61,7 +61,7 @@ import { canonicalFolder } from "../src/core/session-env.mjs";
 import { openDatabase, sqliteSupport } from "../src/core/search-sqlite.mjs";
 import { writeSyntheticModel } from "../src/core/synthetic-model.mjs";
 import { startModelHost } from "../test/fixtures/model-host.mjs";
-import { call, check, checks, makeRepository, npm, readJson, run, runAsync, withServer } from "./upgrade-harness.mjs";
+import { call, check, checks, legacyDockerLauncher, makeRepository, npm, readJson, run, runAsync, withServer } from "./upgrade-harness.mjs";
 import { checkoutBase, verifyWayBack } from "./upgrade-way-back.mjs";
 
 export const DEFAULT_BASE_COMMIT = "86aba56";
@@ -343,9 +343,7 @@ async function verifyUpgradedScenario({ label, base, baseRoot, env, project, exp
   const local = cursor.mcpServers?.["ai-dev-system"];
   check(`${label}: the 2.x local client entry is still there`, local?.command && Array.isArray(local.args), JSON.stringify(local?.args ?? null));
   const docker = cursor.mcpServers?.["ai-dev"];
-  // On Linux the launcher is the first argument; on Windows the entry runs
-  // `powershell -NoProfile … -File run-mcp.ps1`, so it is the argument that names it.
-  const launcher = docker?.args?.find((arg) => /run-mcp\.(?:sh|ps1)$/i.test(String(arg))) ?? docker?.args?.[0] ?? "";
+  const launcher = legacyDockerLauncher(docker);
   check(`${label}: the 2.x Docker client entry still points at an existing launcher`, docker && existsSync(launcher), launcher || "missing");
 
   // Start the server exactly as the 2.x client configuration does.

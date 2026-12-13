@@ -11,6 +11,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { resolveSpawnInvocation } from "../src/core/process-runner.mjs";
 
+/** The 2.x PowerShell entry passes non-ASCII paths through the environment. */
+export function legacyDockerLauncher(entry) {
+  const args = entry?.args ?? [];
+  if (args.includes("& $env:AI_DEV_MCP_LAUNCHER")) return entry?.env?.AI_DEV_MCP_LAUNCHER ?? "";
+  return args.find((arg) => /run-mcp\.(?:sh|ps1)$/i.test(String(arg))) ?? "";
+}
+
 export function run(command, args, { cwd, env = process.env, allowFailure = false, input } = {}) {
   const result = spawnSync(command, args, { cwd, env, encoding: "utf8", windowsHide: true, shell: false, input, maxBuffer: 64 * 1024 * 1024 });
   if (result.error) throw result.error;
