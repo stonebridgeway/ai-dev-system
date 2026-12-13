@@ -219,14 +219,23 @@ test("a status cache answers from stats, without bodies, and sees every change",
   const note = write(root, "notes/a.md", "# A\none");
   write(root, "notes/b.md", "# B");
   for (const file of ["notes/a.md", "notes/b.md"]) fs.utimesSync(path.join(root, file), old, old);
-  // utimes sets ctime to now; a clock an hour on puts both times out of the window.
-  const cache = createDocumentCache({ now: () => Date.now() + 3_600_000 });
+  // Model two distinct, cacheable writes in the past. Advancing only the
+  // reader's clock can put both writes in the same filesystem ctime tick.
+  const stat = fs.statSync;
+  let ageNs = 3_600_000_000_000n;
+  t.mock.method(fs, "statSync", (file, options) => {
+    const info = stat(file, options);
+    if (info && options?.bigint) info.ctimeNs -= ageNs;
+    return info;
+  });
+  const cache = createDocumentCache();
   const first = collectDocuments({ vaultRoot: root, cache }).docs;
   assert.equal(first[0].body, undefined, "a status check needs no bodies");
   assert.equal(cache.entries.size, 2);
   const again = collectDocuments({ vaultRoot: root, cache }).docs;
   assert.deepEqual(again.map((doc) => doc.content_hash), first.map((doc) => doc.content_hash));
   assert.equal(again[0], first[0], "served from the cache");
+  ageNs = 1_800_000_000_000n;
   fs.writeFileSync(note, "# A\ntwo");
   fs.utimesSync(note, old, old);
   fs.rmSync(path.join(root, "notes", "b.md"));
