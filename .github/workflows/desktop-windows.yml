@@ -85,6 +85,12 @@ jobs:
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: npm run dist:win
 
+      - name: Check the packaged app in a fresh profile
+        working-directory: desktop
+        env:
+          AI_DEV_DESKTOP_PACKAGED: ../dist/windows/installer/win-unpacked/AI Dev.exe
+        run: node --test test/e2e/packaged.test.mjs
+
       - name: Keep the installer
         uses: actions/upload-artifact@v4
         with:

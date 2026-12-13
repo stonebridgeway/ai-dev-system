@@ -5,7 +5,7 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { _electron as electron } from "playwright-core";
-import { NO_SANDBOX, quitApp, shot, stage } from "./harness.mjs";
+import { NO_SANDBOX, shot, stage, trackApp } from "./harness.mjs";
 
 // The app as it is installed, not as a checkout runs it: the executable the
 // build made (`npm run dist:linux` or `dist:mac`), named by
@@ -22,8 +22,15 @@ test("the installed app copies its runtime, links it, and runs on it", { skip: !
   for (const name of ["AI_DEV_NODE", "AI_DEV_SERVER_ROOT", "AI_DEV_VAULT_ROOT"]) delete env[name];
   // An AppImage where FUSE 2 is missing runs unpacked (desktop-macos-linux.yml).
   if (process.env.APPIMAGE_EXTRACT_AND_RUN) env.APPIMAGE_EXTRACT_AND_RUN = process.env.APPIMAGE_EXTRACT_AND_RUN;
-  const app = await electron.launch({ executablePath: path.resolve(packaged), args: NO_SANDBOX ? ["--no-sandbox"] : [], env, timeout: 120_000 });
-  t.after(() => quitApp(app));
+  const args = NO_SANDBOX ? ["--no-sandbox"] : [];
+  if (process.platform === "win32") {
+    // Chromium needs writable Windows profile and temporary directories on first launch.
+    env.TEMP = env.TMP = s.root;
+    for (const dir of [env.LOCALAPPDATA, env.APPDATA]) await fs.mkdir(dir, { recursive: true });
+    args.push(`--user-data-dir=${path.join(s.home, "profile")}`);
+  }
+  const app = await electron.launch({ executablePath: path.resolve(packaged), args, env, timeout: 120_000 });
+  trackApp(t, app);
   const page = await app.firstWindow();
   await page.waitForSelector('[data-screen="wizard"], [data-screen="status"]', { timeout: 180_000 });
   await shot(page, `packaged-${process.platform}`);

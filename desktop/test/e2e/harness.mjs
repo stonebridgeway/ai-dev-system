@@ -24,6 +24,12 @@ const fromServer = (relative) => import(pathToFileURL(path.join(serverRoot, rela
  * Electron's last writes do not bring the test's folder back.
  */
 const launched = new WeakMap();
+
+// Register packaged and development builds for shutdown before the profile is removed.
+export function trackApp(t, app) {
+  launched.set(t, [...(launched.get(t) ?? []), app]);
+  t.after(() => quitApp(app));
+}
 const { startModelHost } = await fromServer("test/fixtures/model-host.mjs");
 const { writeSyntheticModel } = await fromServer("src/core/synthetic-model.mjs");
 const { stopDaemons } = await fromServer("src/core/daemon-client.mjs");
@@ -110,8 +116,8 @@ export async function launch(t, env) {
     env,
     timeout: 60_000
   });
-  launched.set(t, [...(launched.get(t) ?? []), app]);
-  t.after(() => quitApp(app));
+  trackApp(t, app);
+
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
   return { app, page };
