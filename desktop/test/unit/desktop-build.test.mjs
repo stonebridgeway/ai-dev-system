@@ -44,6 +44,15 @@ function write(root, files) {
   }
 }
 
+function linkWithWindowsFallback(target, linkPath, type, junctionTarget) {
+  try {
+    fs.symlinkSync(target, linkPath, type);
+  } catch (error) {
+    if (process.platform !== "win32" || error.code !== "EPERM" || !junctionTarget) throw error;
+    fs.symlinkSync(junctionTarget, linkPath, "junction");
+  }
+}
+
 test("the runtime's dependencies lose what win32-x64 never loads, and keep what it does", async (t) => {
   const runtime = folder(t);
   const binaries = "node_modules/onnxruntime-node/bin/napi-v6";
@@ -69,7 +78,8 @@ test("the runtime's dependencies lose what win32-x64 never loads, and keep what 
     "node_modules/@img/colour/palette.map": "a data file"
   });
   fs.mkdirSync(path.join(runtime, "node_modules", ".bin"));
-  fs.symlinkSync("../zod/index.js", path.join(runtime, "node_modules", ".bin", "zod"));
+  linkWithWindowsFallback("../zod/index.js", path.join(runtime, "node_modules", ".bin", "zod"), "file",
+    path.join(runtime, "node_modules", "zod"));
   const removed = await trimRuntime(runtime);
   assert.deepEqual(removed.map((item) => item.path).sort(), [
     "node_modules/.bin",
@@ -139,7 +149,7 @@ test("the files of a runtime: sorted, each with its size and sha256, and a link 
     { path: "a/c.txt", bytes: 3, sha256: sha("sea") },
     { path: "b.txt", bytes: 3, sha256: sha("bee") }
   ]);
-  fs.symlinkSync(path.join(root, "b.txt"), path.join(root, "link.txt"));
+  linkWithWindowsFallback(path.join(root, "b.txt"), path.join(root, "link.txt"), "file", path.join(root, "a"));
   await assert.rejects(listFiles(root), /link\.txt is a link; the runtime ships files only/);
 });
 
