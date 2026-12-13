@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "policy": "explicit allowlist; no private vault zones or local runtime state",
-  "total_files": 1587,
-  "total_bytes": 21967165,
-  "content_fingerprint": "a307f2a3d57f104523ee5f673001ecfebcf9d05ed19425a40241cc20eef7934a",
+  "total_files": 1592,
+  "total_bytes": 21973304,
+  "content_fingerprint": "7bcf4b845eaf67fddd5418f7ac406539370e8e6bf98bb9d775be5c377def8dcf",
   "files": [
     {
       "path": "01-system/Agent Rules.md",
@@ -12,8 +12,8 @@
     },
     {
       "path": "01-system/AI Dev Control Center.md",
-      "bytes": 602,
-      "sha256": "bcc16d99ed52d489229be7769a1e183bf7c524734e564273fd488c9593d8424f"
+      "bytes": 1616,
+      "sha256": "bd995654fa770395ae3f8474492f19ce6c142c418a566a4401cae5ff77a2c32e"
     },
     {
       "path": "01-system/Operating Model.md",
@@ -29,6 +29,16 @@
       "path": "02-knowledge/README.md",
       "bytes": 176,
       "sha256": "be0cfc99ad769b23622aef2977e25a4abc1084b9d3c836772f016206ec287af4"
+    },
+    {
+      "path": "03-skills-catalog/Skill Cards.md",
+      "bytes": 733,
+      "sha256": "de89fb69a9ba56b44448428cd2db0e62424e585282aa4304c19035fdce775fc0"
+    },
+    {
+      "path": "03-skills-catalog/Skill Schema v2.md",
+      "bytes": 880,
+      "sha256": "75bdf36706a4387b893d13806ead8cdeecad304af6586fc6f72976e3fa962f4b"
     },
     {
       "path": "03-skills-catalog/sources/custom/ai-dev-orchestrator/agents/openai.yaml",
@@ -7934,6 +7944,21 @@
       "path": "07-quality-gates/Quality Gate.md",
       "bytes": 568,
       "sha256": "ffe6ebd65e12ef579b23683a5090812077167431902fb08f3ef98486d9543479"
+    },
+    {
+      "path": "09-mcp/Frontend QA Runner.md",
+      "bytes": 1464,
+      "sha256": "b9f624616db15a5aa530bf5af8c4d50bf4b98373acd0d3d374d01f26249572c1"
+    },
+    {
+      "path": "09-mcp/Search Index.md",
+      "bytes": 1034,
+      "sha256": "d6ce49760048d570c7958e7cf16db7b5bb334e60f6cf72070f36952a481c9ad4"
+    },
+    {
+      "path": "09-mcp/Semantic Search.md",
+      "bytes": 1014,
+      "sha256": "402e915f6019bafe60685d008dbe07e7b2c222b9be1c2f3ed7de565a92cefcf7"
     },
     {
       "path": "PUBLIC_SEED.md",

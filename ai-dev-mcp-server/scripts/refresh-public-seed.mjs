@@ -236,24 +236,21 @@ async function copyVendoredCatalogues(stage) {
   }
 }
 
+async function copyMaintainedSeedDocuments(stage) {
+  const files = [
+    "01-system/AI Dev Control Center.md",
+    "03-skills-catalog/Skill Cards.md",
+    "03-skills-catalog/Skill Schema v2.md",
+    "09-mcp/Frontend QA Runner.md",
+    "09-mcp/Search Index.md",
+    "09-mcp/Semantic Search.md"
+  ];
+  for (const relative of files) {
+    await copyDistributionFile(path.join(defaultOutput, relative), path.join(stage, relative));
+  }
+}
+
 async function writeCleanSeedDocuments(stage) {
-  await writeText(path.join(stage, "01-system", "AI Dev Control Center.md"), `# AI Dev Control Center
-
-This is the clean local control surface for the containerized AI Dev System.
-
-## Engineering Workflow
-
-1. Mount repositories under \`/workspace\`.
-2. Call \`begin_task\` with the container path.
-3. Load only the routed skills and bounded project context.
-4. Implement, verify, and complete the task with machine-readable evidence.
-
-## Privacy Boundary
-
-- Knowledge, task state, search indexes, and artifacts stay in the local Docker volume.
-- No password notes or owner project contexts are included in the image.
-- The MCP transport is local stdio; no remote listener is enabled.
-`);
   await writeText(path.join(stage, "02-knowledge", "README.md"), `# Local Knowledge
 
 This directory starts clean. Project summaries and task records are created only from repositories
@@ -289,6 +286,7 @@ async function createPublicSeed({ source, output, replace }) {
     await copySkillSources(vaultRoot, stage);
     await copyVendoredCatalogues(stage);
     await writeCleanSeedDocuments(stage);
+    await copyMaintainedSeedDocuments(stage);
 
     const initialAudit = assertCleanDistribution(
       await auditDistributionTree(stage, { forbiddenTerms: privateTerms(vaultRoot) }),
