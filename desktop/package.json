@@ -27,7 +27,8 @@
   "devDependencies": {
     "electron": "44.11.3",
     "electron-builder": "26.17.0",
-    "playwright-core": "1.63.0"
+    "playwright-core": "1.63.0",
+    "rimraf": "file:scripts/temp-cleanup"
   },
   "overrides": {
     "tar": "8.1.8",
@@ -36,6 +37,10 @@
     },
     "@electron/universal@2.0.3": {
       "minimatch@^9.0.3": "11.0.13"
+    },
+    "@electron/asar": "4.3.4",
+    "temp@0.9.4": {
+      "rimraf": "$rimraf"
     }
   }
 }
