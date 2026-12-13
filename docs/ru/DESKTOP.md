@@ -358,6 +358,8 @@ GitHub Releases продового репозитория `stonebridgeway/ai-dev
 
 ### Сборка
 
+Для сборки `.deb` в Linux нужна утилита `xz`. В минимальных образах Debian и Ubuntu перед запуском `npm run dist:linux` установите пакет `xz-utils`.
+
 ```bash
 cd ai-dev-mcp-server && npm ci && cd ../desktop
 npm ci

@@ -353,6 +353,8 @@ Then move the app to the Trash, delete the AppImage, or `sudo apt remove ai-dev-
 
 ### Building it
 
+Building the Linux `.deb` requires `xz` on the build host. On minimal Debian and Ubuntu images, install `xz-utils` before running `npm run dist:linux`.
+
 ```bash
 cd ai-dev-mcp-server && npm ci && cd ../desktop
 npm ci
