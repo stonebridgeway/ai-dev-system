@@ -76,7 +76,7 @@ export function shouldSkipMarkdown(rel) {
 }
 
 const WS = PYTHON_WHITESPACE_CLASS;
-const QA_WORD = new RegExp(`(^|[${WS}._-])qa($|[${WS}._-])`);
+const QUALITY_WORD = new RegExp(`(^|[${WS}._-])(?:qa|quality|gates?)($|[${WS}._-])`);
 
 /**
  * The scope a note is searched under, from where it lives and what it is called.
@@ -89,7 +89,7 @@ export function inferScope(rel) {
   const name = rel.slice(rel.lastIndexOf("/") + 1).toLowerCase();
   if (lower.startsWith("02-knowledge/projects/")) return "projects";
   if (lower.startsWith("04-agent-workflows/") || lower.startsWith("06-prompts/")) return "workflows";
-  if (lower.startsWith("07-quality-gates/") || name.includes("quality") || name.includes("gate") || QA_WORD.test(name)) return "quality";
+  if (lower.startsWith("07-quality-gates/") || QUALITY_WORD.test(name)) return "quality";
   if (lower.startsWith("03-skills-catalog/")) return "skills";
   return "knowledge";
 }

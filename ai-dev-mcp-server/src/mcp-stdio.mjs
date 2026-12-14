@@ -13,12 +13,14 @@ import {
   SKILL_GROUPS,
   SKILL_TAXONOMY_SCHEMA_VERSION,
   canonicalSkillGroup,
+  skillSearchAlias,
   classifySkill,
   summarizeSkillTaxonomy
 } from "./skill-taxonomy.mjs";
 import { enrichSkillQuality } from "./skill-quality.mjs";
 import {
   atomicAppendFile,
+  withExclusiveFile,
   atomicWriteFile,
   atomicWriteIfChanged,
   atomicWriteJson
@@ -716,33 +718,39 @@ function markSearchIndexDirty(reason = "source changed") {
 
 async function writeKnowledgeNote({ path: notePath, content, overwrite = false }) {
   const target = safeKnowledgeNotePath(notePath);
-  const exists = await pathExists(target);
-  if (exists && !overwrite) {
-    throw new Error(`Note already exists: ${toVaultRelative(target)}. Set overwrite=true to replace it.`);
-  }
-  await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
-  markSearchIndexDirty(`knowledge note written: ${toVaultRelative(target)}`);
-  return {
-    action: exists ? "overwritten" : "created",
-    path: toVaultRelative(target),
-    bytes: Buffer.byteLength(content, "utf8")
-  };
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (exists && !overwrite) {
+      throw new Error(`Note already exists: ${toVaultRelative(target)}. Set overwrite=true to replace it.`);
+    }
+    await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
+    markSearchIndexDirty(`knowledge note written: ${toVaultRelative(target)}`);
+    return {
+      action: exists ? "overwritten" : "created",
+      path: toVaultRelative(target),
+      bytes: Buffer.byteLength(content, "utf8")
+    };
+  });
 }
 
 async function appendKnowledgeNote({ path: notePath, content, heading }) {
   const target = safeKnowledgeNotePath(notePath);
-  const exists = await pathExists(target);
+  // Determine the header and action under the same lock as the append.
+  let exists;
   const parts = [];
-  if (!exists) {
-    parts.push(`# ${path.basename(notePath, ".md")}\n`);
-  }
-  if (heading) {
-    parts.push(`\n## ${heading}\n\n`);
-  } else if (exists) {
-    parts.push("\n");
-  }
-  parts.push(content.endsWith("\n") ? content : `${content}\n`);
-  await atomicAppendFile(target, parts.join(""), "utf8");
+  await atomicAppendFile(target, async () => {
+    exists = await pathExists(target);
+    if (!exists) {
+      parts.push(`# ${path.basename(notePath, ".md")}\n`);
+    }
+    if (heading) {
+      parts.push(`\n## ${heading}\n\n`);
+    } else if (exists) {
+      parts.push("\n");
+    }
+    parts.push(content.endsWith("\n") ? content : `${content}\n`);
+    return parts.join("");
+  });
   markSearchIndexDirty(`knowledge note appended: ${toVaultRelative(target)}`);
   return {
     action: exists ? "appended" : "created",
@@ -1929,10 +1937,23 @@ async function importSkillRepo({
     throw new Error("Import target escapes vault root.");
   }
 
-  await fs.mkdir(targetParent, { recursive: true });
   const exists = await pathExists(target);
   if (exists && !update_if_exists && !(select_skills && dry_run)) {
     throw new Error(`Repository already exists at ${toVaultRelative(target)}. Set update_if_exists=true to pull updates.`);
+  }
+
+  // A non-selective dry run can only report the operation and its destination:
+  // cloning or pulling would make it an apply. Keep it a true no-op, including
+  // the source folder and generated registry/index.
+  if (dry_run && !select_skills) {
+    return {
+      action: "planned",
+      operation: exists ? "update" : "clone",
+      repository_url,
+      source_group,
+      name: repoName,
+      path: toVaultRelative(target)
+    };
   }
 
   if (select_skills) {
@@ -1947,6 +1968,7 @@ async function importSkillRepo({
     });
   }
 
+  await fs.mkdir(targetParent, { recursive: true });
   if (exists) {
     await execFile("git", ["-C", target, "pull", "--ff-only"], { timeoutMs: 120000 });
   } else {
@@ -2557,14 +2579,16 @@ Project: ${detected.project_name}
 
 async function writeProjectFile(projectRoot, relativePath, content, overwrite) {
   const target = safeProjectFile(projectRoot, relativePath);
-  const exists = await pathExists(target);
-  if (exists && !overwrite) {
-    return { action: "skipped", path: relativePath, reason: "already exists" };
-  }
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (exists && !overwrite) {
+      return { action: "skipped", path: relativePath, reason: "already exists" };
+    }
 
-  await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
-  markSearchIndexDirty(`project file written: ${target}`);
-  return { action: exists ? "overwritten" : "created", path: relativePath };
+    await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
+    markSearchIndexDirty(`project file written: ${target}`);
+    return { action: exists ? "overwritten" : "created", path: relativePath };
+  });
 }
 
 function sha256(value) {
@@ -3637,38 +3661,40 @@ async function registerProject({
   const relativePath = existingIdentityCard?.card_path
     || projectCardRelativePath(detected.project_name);
   const target = safeKnowledgeNotePath(relativePath);
-  const exists = await pathExists(target);
-  if (exists && !overwrite) {
-    if (update_index) await updateProjectsIndex();
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (exists && !overwrite) {
+      if (update_index) await updateProjectsIndex();
+      return {
+        action: "skipped",
+        reason: "project card already exists",
+        project_id: identity.project_id,
+        project_name: detected.project_name,
+        project_path: detected.project_path,
+        card_path: relativePath
+      };
+    }
+
+    const existingText = exists ? stripBom(await fs.readFile(target, "utf8")) : "";
+    await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
+      description,
+      status,
+      notes,
+      existing_text: existingText,
+      project_identity: identity
+    }), "utf8");
+    markSearchIndexDirty(`project card written: ${relativePath}`);
+    const index = update_index ? await updateProjectsIndex() : null;
     return {
-      action: "skipped",
-      reason: "project card already exists",
+      action: exists ? "overwritten" : "created",
       project_id: identity.project_id,
       project_name: detected.project_name,
       project_path: detected.project_path,
-      card_path: relativePath
+      card_path: relativePath,
+      detected_stack: detected.stack,
+      index
     };
-  }
-
-  const existingText = exists ? stripBom(await fs.readFile(target, "utf8")) : "";
-  await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
-    description,
-    status,
-    notes,
-    existing_text: existingText,
-    project_identity: identity
-  }), "utf8");
-  markSearchIndexDirty(`project card written: ${relativePath}`);
-  const index = update_index ? await updateProjectsIndex() : null;
-  return {
-    action: exists ? "overwritten" : "created",
-    project_id: identity.project_id,
-    project_name: detected.project_name,
-    project_path: detected.project_path,
-    card_path: relativePath,
-    detected_stack: detected.stack,
-    index
-  };
+  });
 }
 
 async function syncProjectCard({
@@ -3683,7 +3709,6 @@ async function syncProjectCard({
   let projectRoot = "";
   let identity = null;
   let existingCard = null;
-  let existingText = "";
 
   if (project_path) {
     identity = await resolveProjectIdentity(project_path);
@@ -3695,7 +3720,6 @@ async function syncProjectCard({
     }
   } else if (name) {
     existingCard = await findProjectCard(name);
-    existingText = stripBom(await fs.readFile(existingCard.absolute_path, "utf8"));
     if (!existingCard.project_path) {
       throw new Error(`Project card has no project_path: ${existingCard.card_path}`);
     }
@@ -3708,43 +3732,43 @@ async function syncProjectCard({
   const detected = await detectProject(projectRoot, project_name || existingCard?.name || "");
   const relativePath = existingCard?.card_path || projectCardRelativePath(detected.project_name);
   const target = safeKnowledgeNotePath(relativePath);
-  const exists = await pathExists(target);
-  if (!exists && !create_if_missing) {
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (!exists && !create_if_missing) {
+      return {
+        action: "skipped",
+        reason: "project card does not exist",
+        project_name: detected.project_name,
+        project_path: detected.project_path,
+        card_path: relativePath
+      };
+    }
+
+    const existingText = exists ? stripBom(await fs.readFile(target, "utf8")) : "";
+    const fields = parseSimpleFrontmatterFields(existingText);
+    const nextDescription = description || fields.description || existingCard?.description || "";
+    const nextStatus = status || fields.status || existingCard?.status || "active";
+
+    await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
+      description: nextDescription,
+      status: nextStatus,
+      existing_text: existingText,
+      project_identity: identity
+    }), "utf8");
+    markSearchIndexDirty(`project card synced: ${relativePath}`);
+
+    const index = update_index ? await updateProjectsIndex() : null;
     return {
-      action: "skipped",
-      reason: "project card does not exist",
+      action: exists ? "synced" : "created",
+      project_id: identity.project_id,
       project_name: detected.project_name,
       project_path: detected.project_path,
-      card_path: relativePath
+      card_path: relativePath,
+      detected_stack: detected.stack,
+      commands: detected.commands,
+      index
     };
-  }
-
-  if (!existingText && exists) {
-    existingText = stripBom(await fs.readFile(target, "utf8"));
-  }
-  const fields = parseSimpleFrontmatterFields(existingText);
-  const nextDescription = description || fields.description || existingCard?.description || "";
-  const nextStatus = status || fields.status || existingCard?.status || "active";
-
-  await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
-    description: nextDescription,
-    status: nextStatus,
-    existing_text: existingText,
-    project_identity: identity
-  }), "utf8");
-  markSearchIndexDirty(`project card synced: ${relativePath}`);
-
-  const index = update_index ? await updateProjectsIndex() : null;
-  return {
-    action: exists ? "synced" : "created",
-    project_id: identity.project_id,
-    project_name: detected.project_name,
-    project_path: detected.project_path,
-    card_path: relativePath,
-    detected_stack: detected.stack,
-    commands: detected.commands,
-    index
-  };
+  });
 }
 
 function replaceOrAppendSection(text, sectionName, content, mode) {
@@ -3789,9 +3813,11 @@ async function updateProjectCard({
   }
 
   const card = await findProjectCard(name);
-  const text = stripBom(await fs.readFile(card.absolute_path, "utf8"));
-  const updated = replaceOrAppendSection(text, section, content, mode);
-  await atomicWriteFile(card.absolute_path, updated, "utf8");
+  await withExclusiveFile(card.absolute_path, async () => {
+    const text = stripBom(await fs.readFile(card.absolute_path, "utf8"));
+    const updated = replaceOrAppendSection(text, section, content, mode);
+    await atomicWriteFile(card.absolute_path, updated, "utf8");
+  });
   markSearchIndexDirty(`project card updated: ${card.card_path}`);
   const index = update_index ? await updateProjectsIndex() : null;
   return {
@@ -4532,6 +4558,7 @@ async function searchSkills({
   const items = await readSkillIndex();
   const selectedGroup = group ? canonicalSkillGroup(group) : "";
   const selectedSubgroup = String(subgroup || "").toLowerCase().trim().replace(/[\s_]+/g, "-");
+  const alias = skillSearchAlias(query);
   return items
     .filter((item) => !source || item.source.includes(source))
     .filter((item) => !selectedGroup || item.primary_group === selectedGroup)
@@ -4557,7 +4584,11 @@ async function searchSkills({
         item.description ?? "",
         item.use_when ?? ""
       ]);
-      return { item, match_score: matchScore, score: matchScore + Number(item.quality_score || 0) / 50 };
+      // A literal phrase outranks an alias, which outranks a single partial hit.
+      const aliasScore = alias && item.primary_group === alias[0]
+        ? (item.name.toLowerCase().includes(alias[1]) ? 3 : 1) : 0;
+      const relevance = Math.max(matchScore, aliasScore);
+      return { item, match_score: relevance, score: relevance + Number(item.quality_score || 0) / 50 };
     })
     .filter((entry) => entry.match_score > 0)
     .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))

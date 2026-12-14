@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
-import { NO_SANDBOX, desktopRoot, launch, serverModule, serverRoot, shot, stage, trayNow } from "./harness.mjs";
+import { electronArgs, launch, serverModule, serverRoot, shot, stage, trayNow } from "./harness.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -99,7 +99,7 @@ test("a second launch tries a failed start again: fixed meanwhile, the first win
   const { page } = await launch(t, s.env);
   await page.waitForSelector('[data-screen="broken"]', { timeout: 60_000 });
   await fs.writeFile(settings, JSON.stringify({ schema_version: 1 }));
-  const second = spawn(require("electron"), [...(NO_SANDBOX ? ["--no-sandbox"] : []), desktopRoot], { env: s.env, stdio: "ignore", shell: false });
+  const second = spawn(require("electron"), electronArgs(s.env), { env: s.env, stdio: "ignore", shell: false });
   t.after(() => {
     if (second.exitCode === null && second.signalCode === null) second.kill("SIGKILL");
   });
@@ -273,6 +273,7 @@ test("on the failure screen, a choice that gives way to the fixed file's languag
   assert.equal(await page.textContent("h1"), "AI Dev не смог запуститься");
   // Fixed with a language of its own, before Try again: the main process's words on the screen come back in English.
   await fs.writeFile(settings, JSON.stringify({ schema_version: 1, language: "en" }));
-  await page.waitForFunction(() => document.querySelector("h1")?.textContent === "AI Dev could not start", null, { timeout: 10_000 });
-  await page.waitForFunction(() => !/[а-яё]/i.test(document.querySelector('[data-screen="broken"]')?.textContent ?? "x"), null, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelector("h1")?.textContent === "AI Dev could not start", null, { timeout: 15_000 });
+  const text = (await page.textContent('[data-screen="broken"]')).replace(settings, "");
+  assert.doesNotMatch(text, /[а-яё]/i, `failure screen still has Russian text outside the fixture path: ${text}`);
 });

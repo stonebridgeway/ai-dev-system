@@ -104,15 +104,26 @@ export async function stage(t, { stall = false, seed = false, settings = null, e
  */
 export const NO_SANDBOX = process.getuid?.() === 0 || process.env.AI_DEV_DESKTOP_NO_SANDBOX === "1";
 
+/** Use the same Electron profile and locale for every instance of one staged install. */
+export function electronArgs(env) {
+  const requestedLocale = env.LC_ALL || env.LANG || env.LANGUAGE || "";
+  const locale = /^ru(?:[_-]|$)/i.test(requestedLocale) ? "ru-RU" : "en-US";
+  return [...(NO_SANDBOX ? ["--no-sandbox"] : []), `--lang=${locale}`, `--user-data-dir=${path.join(env.AI_DEV_HOME, "electron-user-data")}`, desktopRoot];
+}
+
 /**
  * Launch the app in `env`; closed when the test ends, before its install goes.
  *
  * @returns {Promise<{ app: import("playwright-core").ElectronApplication, page: import("playwright-core").Page }>}
  */
 export async function launch(t, env) {
+  // Electron's Windows user-data directory comes from the shell, not the
+  // temporary APPDATA/USERPROFILE environment in `stage`; keep it in this
+  // install's AI_DEV_HOME. Pin the usual test locale, except a test that asks
+  // for Russian explicitly.
   const app = await electron.launch({
     executablePath: require("electron"),
-    args: [...(NO_SANDBOX ? ["--no-sandbox"] : []), desktopRoot],
+    args: electronArgs(env),
     env,
     timeout: 60_000
   });

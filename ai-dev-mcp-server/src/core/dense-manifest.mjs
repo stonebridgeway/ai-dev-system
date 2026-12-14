@@ -104,6 +104,28 @@ export function readDenseManifest(manifestPath = process.env.AI_DEV_MODEL_MANIFE
   return parseDenseManifest(require(manifestPath));
 }
 
+// Windows reports ENOENT even when an existing file blocks the path.
+// Distinguish that case before suggesting a download into an unusable folder.
+async function checkMissingParent(file) {
+  if (process.platform !== "win32") return;
+  let parent = path.dirname(path.resolve(file));
+  while (true) {
+    const stat = await fsp.stat(parent).catch((error) => {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    });
+    if (stat?.isDirectory()) return;
+    if (stat) {
+      throw Object.assign(new Error("ENOTDIR: not a directory, stat '" + parent + "'"), {
+        code: "ENOTDIR", syscall: "stat", path: parent
+      });
+    }
+    const next = path.dirname(parent);
+    if (next === parent) return;
+    parent = next;
+  }
+}
+
 /**
  * The sha256 of one file, or `null` when it is not there.
  *
@@ -118,7 +140,11 @@ export async function sha256File(file) {
   try {
     await pipeline(fs.createReadStream(file), hash);
   } catch (error) {
-    if (error?.code === "ENOENT" || error?.code === "EISDIR") return null;
+    if (error?.code === "ENOENT") {
+      await checkMissingParent(file);
+      return null;
+    }
+    if (error?.code === "EISDIR") return null;
     throw error;
   }
   return hash.digest("hex");
@@ -222,7 +248,10 @@ export async function filesNotThere({ manifest, dir }) {
   const gone = [];
   for (const relative of Object.keys(manifest.files ?? {})) {
     const error = await fsp.lstat(path.join(resolved, relative)).then(() => null, (failure) => failure);
-    if (error?.code === "ENOENT") gone.push(relative);
+    if (error?.code === "ENOENT") {
+      const missing = await checkMissingParent(path.join(resolved, relative)).then(() => true, () => false);
+      if (missing) gone.push(relative);
+    }
   }
   return gone;
 }

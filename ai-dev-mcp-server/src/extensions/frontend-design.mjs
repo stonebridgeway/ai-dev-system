@@ -43,7 +43,7 @@ import {
 } from "../core/reference-factory-artifacts.mjs";
 import { findNearDuplicateImages, pngDifferenceHash } from "../core/png-perceptual.mjs";
 import { isPathInside } from "../core/path-policy.mjs";
-import { atomicWriteFile, atomicWriteJson } from "../core/atomic-files.mjs";
+import { atomicWriteFile, atomicWriteJson, withExclusiveFile } from "../core/atomic-files.mjs";
 import {
   buildUiUxDesignJsonArgs,
   buildUiUxDesignMarkdownArgs
@@ -444,20 +444,23 @@ async function generateUiUxDesignSystem(host, {
 } = {}) {
   let projectRoot = null;
   let target = null;
-  let existed = false;
-  const request = { query, project_name, variance, motion, density };
-
-  if (persist) {
-    projectRoot = await host.safeProjectRoot(project_path);
-    if (!request.project_name) request.project_name = path.basename(projectRoot);
-    target = host.safeProjectFile(projectRoot, DESIGN_SYSTEM_RELATIVE_PATH);
-    existed = await host.pathExists(target);
+  async function checkDestination() {
+    const existed = await host.pathExists(target);
     if (existed && !overwrite) {
       throw new Error(
         "Design system already exists. Set overwrite=true to replace "
         + `${DESIGN_SYSTEM_RELATIVE_PATH}.`
       );
     }
+    return existed;
+  }
+  const request = { query, project_name, variance, motion, density };
+
+  if (persist) {
+    projectRoot = await host.safeProjectRoot(project_path);
+    if (!request.project_name) request.project_name = path.basename(projectRoot);
+    target = host.safeProjectFile(projectRoot, DESIGN_SYSTEM_RELATIVE_PATH);
+    await checkDestination();
   }
 
   const jsonCommand = buildUiUxDesignJsonArgs(request);
@@ -499,7 +502,12 @@ async function generateUiUxDesignSystem(host, {
       "- [ ] Desktop and mobile screenshots inspected",
       ""
     ].join("\n");
-    await atomicWriteFile(target, document, "utf8");
+    // Another client may have saved a draft while this one was generating.
+    const existed = await withExclusiveFile(target, async () => {
+      const present = await checkDestination();
+      await atomicWriteFile(target, document, "utf8");
+      return present;
+    });
     host.markSearchIndexDirty(`project design system written: ${target}`);
     persistence = {
       action: existed ? "overwritten" : "created",

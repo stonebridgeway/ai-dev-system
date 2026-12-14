@@ -48,9 +48,10 @@ test("the PowerShell plan renders, and carries model_path only when -ModelPath i
     assert.equal(output.installs_prerequisites_when_missing, false);
     assert.equal("model_path" in output, false);
 
-    const withModels = runPowerShellBootstrap(["-Plan", "-ModelPath", path.join(home, "models")], home);
+    const modelPath = path.join(home, "Модели 模型");
+    const withModels = runPowerShellBootstrap(["-Plan", "-ModelPath", modelPath], home);
     assert.equal(withModels.status, 0, withModels.stderr);
-    assert.equal(JSON.parse(withModels.stdout).model_path, path.join(home, "models"));
+    assert.equal(JSON.parse(withModels.stdout).model_path, modelPath);
   } finally {
     await fs.rm(home, { recursive: true, force: true });
   }

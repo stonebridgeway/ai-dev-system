@@ -216,6 +216,20 @@ test("skills, rules, servers and status run the server's tools from a terminal",
   const foundJson = await runCli(["skills", "search", "deploy", "before", "done", "--limit", "3", "--json"], { env });
   const row = JSON.parse(foundJson.stdout).find((item) => item.name === "deploy-check");
   assert.ok(row?.type, foundJson.stdout.slice(0, 400));
+  for (const [query, group] of [["безопасность", "security"], ["тестирование", "testing-quality"], ["фронтенд", "frontend-ui"], ["код ревью", "testing-quality"]]) {
+    const result = await runCli(["skills", "search", query, "--limit", "2", "--json"], { env });
+    assert.equal(result.code, 0, result.stderr);
+    const matches = JSON.parse(result.stdout);
+    assert.ok(matches.length > 0 && matches.length <= 2, query);
+    assert.ok(matches.every((item) => item.primary_group === group), query);
+    if (query === "код ревью") assert.equal(matches[0].name, "code-reviewer");
+  }
+  for (const word of ["протест", "антифронт"]) {
+    const unrelated = await runCli(["skills", "search", word, "--json"], { env });
+    assert.deepEqual(JSON.parse(unrelated.stdout), [], word);
+  }
+  const filtered = await runCli(["skills", "search", "безопасность", "--group", "mobile", "--json"], { env });
+  assert.deepEqual(JSON.parse(filtered.stdout), []);
   const unasked = await runCli(["skills", "remove", "probe"], { env });
   assert.equal(unasked.code, 1, "nobody to ask: nothing removed");
   assert.match(unasked.stdout, /Add --yes to remove it/);

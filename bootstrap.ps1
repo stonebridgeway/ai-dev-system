@@ -111,7 +111,13 @@ if ($Plan) {
     if ($resolvedModelPath) {
         $planDocument | Add-Member -NotePropertyName model_path -NotePropertyValue $resolvedModelPath
     }
-    $planDocument | ConvertTo-Json -Depth 3
+    $planJson = ConvertTo-Json -InputObject $planDocument -Depth 3
+    # Keep JSON lossless through legacy Windows code pages while preserving
+    # PowerShell pipeline capture. Escape each non-ASCII UTF-16 code unit.
+    [regex]::Replace($planJson, '[^\x00-\x7f]', {
+        param($match)
+        '\u{0:x4}' -f [int][char]$match.Value
+    })
     exit 0
 }
 

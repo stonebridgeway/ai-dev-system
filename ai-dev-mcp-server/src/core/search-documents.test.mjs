@@ -205,7 +205,12 @@ test("headings, scopes and project paths follow the helper's rules", () => {
   assert.equal(inferScope("06-prompts/x.md"), "workflows");
   assert.equal(inferScope("notes/release-gate.md"), "quality");
   assert.equal(inferScope("notes/QA.md"), "quality");
-  assert.equal(inferScope("notes/aqa.md"), "knowledge");
+  for (const name of ["aqa", "Delegate", "Aggregate", "Navigate", "Inequality", "API-Gateway"]) {
+    assert.equal(inferScope("notes/" + name + ".md"), "knowledge", name);
+  }
+  for (const name of ["Quality", "quality_checks", "release-gates", "QA Checklist"]) {
+    assert.equal(inferScope("notes/" + name + ".md"), "quality", name);
+  }
   assert.equal(inferScope("03-skills-catalog/cards/x.md"), "skills");
   assert.equal(parseProjectPath("x\nproject_path:\n  \"/a/b\" \n"), "/a/b");
   assert.equal(parseProjectPath("- Real git root: `/r`\n- Root: `/s`"), "/r");

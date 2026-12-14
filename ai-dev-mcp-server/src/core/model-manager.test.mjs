@@ -312,3 +312,16 @@ test("the runtime's support is read from the installed binaries, and an Intel Ma
   assert.equal(here.platform, `${process.platform}-${process.arch}`);
   assert.equal(here.supported, true, "the machine running the suite has a build");
 });
+
+test("a regular file blocking the model directory is not a missing download", async (t) => {
+  const { dir, stampDir } = await setup(t);
+  const inspect = () => modelStatus({ manifest: MANIFEST, dir, stampDir, env: {} });
+  const clean = await inspect();
+  assert.equal(clean.missing.length, Object.keys(MANIFEST.files).length);
+  assert.equal(clean.unreadable, undefined);
+  await fs.writeFile(path.dirname(dir), "not a directory");
+  const blocked = await inspect();
+  assert.equal(blocked.installed, false);
+  assert.match(blocked.unreadable ?? "", /^ENOTDIR/);
+  assert.deepEqual(blocked.missing, []);
+});

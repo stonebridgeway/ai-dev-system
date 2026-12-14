@@ -709,3 +709,14 @@ test("the installed guard answers on a catastrophic rule instead of stalling on 
   assert.equal(blocked.status, 2);
   assert.match(blocked.stderr, /policy:block-prod-migrations/);
 });
+
+test("concurrent policy edits keep every acknowledged addition and removal", async (t) => {
+  const projectRoot = await tempProject(t, { rules: [] });
+  const ids = ["first", "second", "third", "fourth"];
+  await Promise.all(ids.map((id) => upsertPolicyRule({
+    projectRoot, rule: { id, event: "file", pattern: id, action: "warn", message: id, example: id, enabled: false }
+  })));
+  assert.deepEqual((await readPolicy(projectRoot)).rules.map((r) => r.id).sort(), [...ids].sort());
+  await Promise.all(ids.map((id) => removePolicyRule({ projectRoot, id })));
+  assert.deepEqual((await readPolicy(projectRoot)).rules, []);
+});

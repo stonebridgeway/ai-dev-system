@@ -147,6 +147,7 @@ test("an archive of the 2.x script holds a whole vault: it goes into a folder na
 
 test("labels are made safe for a file name", () => {
   const at = new Date("2026-10-12T00:00:00.123Z");
+  assert.equal(backupFileName("данные", at), "ai-dev-system_2026-10-12T00-00-00Z_данные.zip");
   assert.equal(backupFileName("", at), "ai-dev-system_2026-10-12T00-00-00Z_manual.zip");
   assert.equal(backupFileName("../../etc", at), "ai-dev-system_2026-10-12T00-00-00Z_..-..-etc.zip", "no separator survives");
 });
@@ -211,4 +212,27 @@ test("a file dated after 2107 is kept, the ZIP64 records start at the all-ones v
   assert.equal(zip64Needed(65_535, 0, 0), true, "0xffff entries is the ZIP64 marker itself");
   assert.equal(zip64Needed(10, 0xffff_ffff, 0), true);
   assert.equal(zip64Needed(10, 0xffff_fffe, 0xffff_fffe), false);
+});
+
+test("same-second backups preserve earlier archives and their checksums", async (t) => {
+  const root = await scratch(t);
+  const contentRoot = path.join(root, "notes");
+  const input = {
+    contentRoot, runtimeRoot: root, destination: path.join(root, "backups"),
+    label: "session", now: new Date("2026-10-12T08:30:00Z")
+  };
+  await put(contentRoot, { "a.md": "first" });
+  const first = await createBackup(input);
+  const original = await fs.readFile(first.archive);
+  await put(contentRoot, { "a.md": "second" });
+  const second = await createBackup(input);
+  assert.notEqual(first.archive, second.archive);
+  assert.deepEqual(await fs.readFile(first.archive), original);
+  const more = await Promise.all([createBackup(input), createBackup(input)]);
+  const all = [first, second, ...more];
+  assert.equal(new Set(all.map((b) => b.archive)).size, all.length);
+  for (const backup of all) {
+    const checksum = await fs.readFile(backup.archive + ".sha256", "utf8");
+    assert.equal(checksum.trim(), backup.sha256 + "  " + path.basename(backup.archive));
+  }
 });

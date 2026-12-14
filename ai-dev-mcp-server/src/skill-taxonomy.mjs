@@ -319,6 +319,33 @@ export function canonicalSkillGroup(value) {
   return SKILL_GROUPS.some((group) => group.id === resolved) ? resolved : "";
 }
 
+// Catalogue searches need whole terms. Free-form task inference also matches
+// fragments (for example, "тест" inside "протест"), which would invent hits.
+const SEARCH_ALIASES = new Map([
+  ["безопасность", ["security", "security"]],
+  ["проверка безопасности", ["security", "security-review"]],
+  ["тесты", ["testing-quality", "test"]],
+  ["тестирование", ["testing-quality", "test"]],
+  ["ревью", ["testing-quality", "review"]],
+  ["код ревью", ["testing-quality", "code-review"]],
+  ["ревью кода", ["testing-quality", "code-review"]],
+  ["качество кода", ["testing-quality", "code-review"]],
+  ["проверка качества", ["testing-quality", "quality"]],
+  ["фронтенд", ["frontend-ui", "frontend"]],
+  ["фронтэнд", ["frontend-ui", "frontend"]],
+  ["сайт", ["frontend-ui", "landing"]],
+  ["бэкенд", ["backend-api", "backend"]],
+  ["база данных", ["backend-api", "database"]],
+  ["дизайн", ["design-content", "design"]],
+  ["документация", ["knowledge-productivity", "docs"]],
+  ["поиск по проекту", ["repository-workflows", "codebase"]],
+  ["репозиторий", ["repository-workflows", "repo"]]
+]);
+
+export function skillSearchAlias(query) {
+  return SEARCH_ALIASES.get(query.toLowerCase().trim().replace(/[\s-]+/g, " "));
+}
+
 export function inferTaskSkillGroups(task, context = "") {
   const text = `${task || ""}\n${context || ""}`;
   const groups = [];

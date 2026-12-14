@@ -178,14 +178,17 @@ function toBuffer(data, options) {
  * record torn by a killed writer.
  *
  * @param {string} filePath - Destination path.
- * @param {string | NodeJS.ArrayBufferView} data - Content to append.
+ * @param {string | NodeJS.ArrayBufferView | (() => Promise<string>)} data - Content, or a producer run under the lock before the file is opened.
  * @param {import("node:fs").ObjectEncodingOptions | BufferEncoding} [options="utf8"] - Encoding of `data` when it is a string.
  * @returns {Promise<string>} Absolute path that was written.
  */
 export async function atomicAppendFile(filePath, data, options = "utf8") {
   const absolute = path.resolve(filePath);
   await fs.mkdir(path.dirname(absolute), { recursive: true });
-  return withFileLock(absolute, () => queueFor(absolute, () => appendUnderLock(absolute, toBuffer(data, options), { dropTornTail: false })));
+  return withFileLock(absolute, () => queueFor(absolute, async () => {
+    const content = typeof data === "function" ? await data() : data;
+    return appendUnderLock(absolute, toBuffer(content, options), { dropTornTail: false });
+  }));
 }
 
 /**

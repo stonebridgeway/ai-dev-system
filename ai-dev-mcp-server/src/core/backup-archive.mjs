@@ -21,7 +21,7 @@ import path from "node:path";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
-import { flushFile, renameOver } from "./atomic-files.mjs";
+import { flushFile, renameOver, withExclusiveFile } from "./atomic-files.mjs";
 import { openZipEntry, readZipEntries } from "./model-archive.mjs";
 import { isApprovedVendoredDependencyPath } from "./public-distribution.mjs";
 
@@ -245,7 +245,7 @@ async function collectFiles(root, prefix, found, skipped) {
 /** `ai-dev-system_<UTC time>_<label>.zip`, as the 2.x script named it. */
 export function backupFileName(label, date = new Date()) {
   const stamp = date.toISOString().replace(/\.\d{3}Z$/, "Z").replaceAll(":", "-");
-  const safe = String(label ?? "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "manual";
+  const safe = String(label ?? "").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^-+|-+$/g, "") || "manual";
   return `ai-dev-system_${stamp}_${safe}.zip`;
 }
 
@@ -274,8 +274,8 @@ export async function createBackup({ contentRoot, runtimeRoot, stateRoot = path.
   await collectFiles(contentRoot, "vault", found, skipped);
   await collectFiles(stateRoot, "runtime/state", found, skipped);
   await fsp.mkdir(destination, { recursive: true });
-  const archive = path.join(destination, backupFileName(label, now));
-  const temp = `${archive}.${process.pid}.tmp`;
+  const preferred = path.join(destination, backupFileName(label, now));
+  const temp = preferred + "." + process.pid + crypto.randomInt(1_000_000_000) + ".tmp";
   const handle = await fsp.open(temp, "wx", 0o600);
   const files = [];
   let bytes = 0;
@@ -303,7 +303,7 @@ export async function createBackup({ contentRoot, runtimeRoot, stateRoot = path.
       format: BACKUP_FORMAT,
       schema_version: 2,
       created_at: now.toISOString(),
-      label: path.basename(archive, ".zip").split("_").slice(2).join("_"),
+      label: path.basename(preferred, ".zip").split("_").slice(2).join("_"),
       layout,
       content_root: contentRoot,
       runtime_root: runtimeRoot,
@@ -321,10 +321,23 @@ export async function createBackup({ contentRoot, runtimeRoot, stateRoot = path.
     throw error;
   }
   await handle.close();
-  await renameOver(temp, archive);
-  const sha256 = await sha256File(archive);
-  await fsp.writeFile(`${archive}.sha256`, `${sha256}  ${path.basename(archive)}\n`, { mode: 0o600 });
-  return { archive, sha256, files: files.length, bytes, skipped };
+  try {
+    const sha256 = await sha256File(temp);
+    // The timestamp has one-second precision. Serialize only publication, so
+    // simultaneous backups can compress independently but never share a name.
+    return await withExclusiveFile(path.join(destination, ".backup-publish"), async () => {
+      let archive = preferred;
+      let suffix = 2;
+      while (fs.existsSync(archive) || fs.existsSync(archive + ".sha256")) {
+        archive = preferred.slice(0, -4) + "-" + suffix++ + ".zip";
+      }
+      await renameOver(temp, archive);
+      await fsp.writeFile(archive + ".sha256", sha256 + "  " + path.basename(archive) + "\n", { mode: 0o600, flag: "wx" });
+      return { archive, sha256, files: files.length, bytes, skipped };
+    });
+  } finally {
+    await fsp.rm(temp, { force: true });
+  }
 }
 
 function fsReadable(buffer) {

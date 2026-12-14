@@ -19,7 +19,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { POLICY_RELATIVE_PATH, defaultPolicy } from "./agent-hooks.mjs";
-import { atomicWriteFile } from "./atomic-files.mjs";
+import { atomicWriteFile, withExclusiveFile } from "./atomic-files.mjs";
 import { findSecretsInLine } from "./change-hygiene.mjs";
 import { DEFAULT_MATCH_BUDGET_MS, DEFAULT_MATCH_DEADLINE_MS, DEFAULT_WORKER_START_MS, matchWithBudget, riskyPatternProbes } from "./regex-budget.mjs";
 
@@ -508,6 +508,12 @@ function sampleRefusal(rule, samples, verification) {
 export async function upsertPolicyRule({ projectRoot, rule, dryRun = false, match = matchWithBudget }) {
   const root = path.resolve(projectRoot);
   const policyPath = policyPathOf(root);
+  const apply = () => applyPolicyRule(policyPath, rule, dryRun, match);
+  // A preview must not create even the policy directory.
+  return dryRun ? apply() : withExclusiveFile(policyPath, apply);
+}
+
+async function applyPolicyRule(policyPath, rule, dryRun, match) {
   const { exists, policy, error } = await readPolicyDocument(policyPath);
   if (error) throw new Error(`${error} Fix the file by hand before adding rules to it.`);
   const document = exists ? policy : defaultPolicy();
@@ -596,6 +602,10 @@ export async function upsertPolicyRule({ projectRoot, rule, dryRun = false, matc
 export async function removePolicyRule({ projectRoot, id }) {
   const root = path.resolve(projectRoot);
   const policyPath = policyPathOf(root);
+  return withExclusiveFile(policyPath, () => removeRuleUnderLock(root, policyPath, id));
+}
+
+async function removeRuleUnderLock(root, policyPath, id) {
   const { exists, policy, error } = await readPolicyDocument(policyPath);
   if (error) throw new Error(`${error} Fix the file by hand before removing rules from it.`);
   if (!exists) throw new Error(`${POLICY_RELATIVE_PATH} does not exist in ${root}; there is nothing to remove.`);
