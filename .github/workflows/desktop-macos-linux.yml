@@ -50,8 +50,8 @@ jobs:
           - target: darwin-arm64
             os: macos-latest
             script: dist:mac
-            runtime: dist/darwin-arm64/installer/mac-arm64/AI Dev.app/Contents/Resources/runtime
-            app: dist/darwin-arm64/installer/mac-arm64/AI Dev.app/Contents/MacOS/AI Dev
+            runtime: .ci-install/Applications/AI Dev.app/Contents/Resources/runtime
+            app: .ci-install/Applications/AI Dev.app/Contents/MacOS/AI Dev
             artifact: macos-app
             files: |
               dist/darwin-arm64/installer/*.dmg
@@ -124,6 +124,19 @@ jobs:
         run: |
           if [ -z "$CSC_LINK" ]; then export CSC_FOR_PULL_REQUEST=true; fi
           npm run "$SCRIPT"
+
+      # Test the copy a user gets from the disk image, with the image ejected.
+      - name: Install the Mac app from the DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          images=(dist/darwin-arm64/installer/*.dmg)
+          [[ ${#images[@]} -eq 1 && -f "${images[0]}" ]]
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/ai-dev-dmg.XXXXXX")
+          mkdir -p .ci-install/Applications
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${images[0]}"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          ditto "$mount_dir/AI Dev.app" ".ci-install/Applications/AI Dev.app"
 
       # What an AI client runs: the command beside the shipped runtime, on the
       # runtime's own Node, in a home of its own — the version, a setup without
@@ -199,7 +212,7 @@ jobs:
 
       - name: The Mac app's signature holds
         if: runner.os == 'macOS'
-        run: codesign --verify --deep --strict --verbose=2 "dist/darwin-arm64/installer/mac-arm64/AI Dev.app"
+        run: codesign --verify --deep --strict --verbose=2 ".ci-install/Applications/AI Dev.app"
 
       - name: Keep the packages
         uses: actions/upload-artifact@v4
