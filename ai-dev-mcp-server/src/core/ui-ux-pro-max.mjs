@@ -40,12 +40,13 @@ export const UI_UX_PRO_MAX_STACKS = Object.freeze([
 
 const domainSet = new Set(UI_UX_PRO_MAX_DOMAINS);
 const stackSet = new Set(UI_UX_PRO_MAX_STACKS);
+const FOOD_DELIVERY = /ресторан|доставк[а-яё]*\s+(?:готовой\s+)?ед(?:а|ы|у|ой|е)(?![а-яё])/iu;
 const RUSSIAN_QUERY_HINTS = Object.freeze([
   [/доступн/iu, "accessibility"],
   [/фокус/iu, "focus"],
   [/клавиат/iu, "keyboard"],
   [/контраст/iu, "contrast"],
-  [/форм/iu, "form"],
+  [/(?:^|[^а-яё])форм(?:а|ы|у|е|ой|ам|ами|ах)?(?![а-яё])/iu, "form"],
   [/навигац/iu, "navigation"],
   [/кноп/iu, "button"],
   [/типограф/iu, "typography"],
@@ -74,7 +75,7 @@ const RUSSIAN_QUERY_HINTS = Object.freeze([
   [/медицин|здоров/iu, "healthcare"],
   [/образован/iu, "education"],
   [/недвижим/iu, "real estate"],
-  [/ресторан|доставк.*ед/iu, "food restaurant"],
+  [FOOD_DELIVERY, "food restaurant"],
   [/аналитик/iu, "analytics"],
   [/безопасн/iu, "security"],
   [/корпоратив|предприяти/iu, "enterprise"],
@@ -106,6 +107,7 @@ export function expandUiUxQuery(query) {
   for (const [pattern, keywords] of RUSSIAN_QUERY_HINTS) {
     if (pattern.test(query)) hints.push(keywords);
   }
+  if (/логистик|доставк/iu.test(query) && !FOOD_DELIVERY.test(query)) hints.push("logistics delivery");
   return hints.length ? `${query} ${[...new Set(hints)].join(" ")}` : query;
 }
 

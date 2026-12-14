@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { frontendPreApprovalApplicationChanges } from "./frontend-qa-artifacts.mjs";
 
 export const FRONTEND_PRODUCT_SCHEMA_VERSION = 2;
 
@@ -1085,17 +1086,13 @@ export function approveDesignSystemState(state, {
   documents = {},
   now = new Date().toISOString()
 } = {}) {
-  const appDirtyFiles = list(dirtyFiles)
-    .map((value) => value.replaceAll("\\", "/"))
-    .filter((value) => !value.startsWith(`${FRONTEND_PRODUCT_PATHS.root}/`));
+  const appDirtyFiles = frontendPreApprovalApplicationChanges(dirtyFiles, FRONTEND_PRODUCT_PATHS.root);
   const errors = [
     ...(state.approvals?.direction ? [] : ["Approve one visual direction before the design system."]),
     ...validateFrontendDocuments(documents),
     ...validateAntiSlopExceptions(state.anti_slop_exceptions)
   ];
-  if (appDirtyFiles.length) {
-    errors.push(`Design-first gate found application changes before approval: ${appDirtyFiles.join(", ")}.`);
-  }
+  if (appDirtyFiles.length) errors.push(`Design-first gate found application changes before approval: ${appDirtyFiles.join(", ")}.`);
   if (!text(approver)) errors.push("Design-system approval requires an approver.");
   if (text(evidence).length < 10) errors.push("Design-system approval requires concrete evidence.");
   for (const key of ["design_brief", "design_system", "ui_inventory", "visual_acceptance"]) {

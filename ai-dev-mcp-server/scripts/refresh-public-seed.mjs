@@ -14,6 +14,7 @@ import {
   ownerUsername,
   VENDORED_SEED_CATALOGUES
 } from "../src/core/public-distribution.mjs";
+import { npmLeavesOut } from "../src/core/distribution-build.mjs";
 import { isDirectExecution } from "../src/core/direct-execution.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -53,7 +54,10 @@ function excludedSource(relative, entry) {
     "node_modules"
   ].includes(segment))
     || entry.name === ".DS_Store"
-    || /\.pyc$/i.test(entry.name);
+    || /\.pyc$/i.test(entry.name)
+    // A name `npm pack` drops would be missing from every installed package,
+    // and the vault sync would wait for it forever.
+    || npmLeavesOut(relative.replaceAll("\\", "/"));
 }
 
 function assertGeneratedTarget(target) {
@@ -161,7 +165,7 @@ async function copySkillSources(vaultRoot, stage) {
         exclude: directory === "node_modules"
           // `simple-icons` (~23 MB) is only used by the brand-mark generator,
           // never at runtime, so the clean seed omits it.
-          ? (relative, entry) => entry.name === ".DS_Store" || entry.name === "simple-icons"
+          ? (relative, entry) => entry.name === "simple-icons" || npmLeavesOut(relative.replaceAll("\\", "/"))
           : excludedSource,
         // Nested dependencies (`ajv/node_modules/fast-uri`) are part of the same
         // approved vendored tree; without this the copy drops them and archify
@@ -199,7 +203,7 @@ async function countSkillFiles(root) {
  *
  * `copySkillSources` reads the owner's vault, which has never held these — they
  * came from imports recorded in `THIRD_PARTY_NOTICES.md`. Without this step the
- * refresh replaces the seed with a tree missing 3,084 skills, and the manifest
+ * refresh replaces the seed with a tree missing every vendored skill (471 today), and the manifest
  * it writes makes the loss look intentional.
  *
  * The source is the repository's own `docker/public-seed`, read before the
@@ -232,24 +236,21 @@ async function copyVendoredCatalogues(stage) {
   }
 }
 
+async function copyMaintainedSeedDocuments(stage) {
+  const files = [
+    "01-system/AI Dev Control Center.md",
+    "03-skills-catalog/Skill Cards.md",
+    "03-skills-catalog/Skill Schema v2.md",
+    "09-mcp/Frontend QA Runner.md",
+    "09-mcp/Search Index.md",
+    "09-mcp/Semantic Search.md"
+  ];
+  for (const relative of files) {
+    await copyDistributionFile(path.join(defaultOutput, relative), path.join(stage, relative));
+  }
+}
+
 async function writeCleanSeedDocuments(stage) {
-  await writeText(path.join(stage, "01-system", "AI Dev Control Center.md"), `# AI Dev Control Center
-
-This is the clean local control surface for the containerized AI Dev System.
-
-## Engineering Workflow
-
-1. Mount repositories under \`/workspace\`.
-2. Call \`begin_task\` with the container path.
-3. Load only the routed skills and bounded project context.
-4. Implement, verify, and complete the task with machine-readable evidence.
-
-## Privacy Boundary
-
-- Knowledge, task state, search indexes, and artifacts stay in the local Docker volume.
-- No password notes or owner project contexts are included in the image.
-- The MCP transport is local stdio; no remote listener is enabled.
-`);
   await writeText(path.join(stage, "02-knowledge", "README.md"), `# Local Knowledge
 
 This directory starts clean. Project summaries and task records are created only from repositories
@@ -285,6 +286,7 @@ async function createPublicSeed({ source, output, replace }) {
     await copySkillSources(vaultRoot, stage);
     await copyVendoredCatalogues(stage);
     await writeCleanSeedDocuments(stage);
+    await copyMaintainedSeedDocuments(stage);
 
     const initialAudit = assertCleanDistribution(
       await auditDistributionTree(stage, { forbiddenTerms: privateTerms(vaultRoot) }),

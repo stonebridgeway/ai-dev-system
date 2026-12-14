@@ -30,6 +30,29 @@ test("context extras collect decision sections and isolate provider failures", a
   assert.deepEqual(loaded.errors, ["brokenProvider: boom"]);
 });
 
+test("the handoff section is the branch's own; another single branch is flagged as such", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "context-extras-branch-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const stateRoot = path.join(root, "state");
+  const store = new SessionStore({ stateRoot });
+  await store.save({ projectId: "project-x", projectPath: root, branch: "payments", building: "Payment webhook signature checks.", next_step: "PAYMENTS: fix the webhook test.", now: "2026-11-28T09:00:00.000Z" });
+  const only = await handoffContextProvider({ stateRoot, projectId: "project-x", branch: "main" });
+  assert.equal(only.title, "Last Session Handoff");
+  assert.match(only.markdown, /Saved on branch payments, and this is main/);
+  assert.deepEqual([only.items[0].branch, only.items[0].match], ["payments", "other_branch"]);
+  const own = await handoffContextProvider({ stateRoot, projectId: "project-x", branch: "payments" });
+  assert.doesNotMatch(own.markdown, /Saved on branch/);
+  await store.save({ projectId: "project-x", projectPath: root, branch: "reports", building: "CSV import of the monthly reports.", next_step: "REPORTS: fix the CSV test.", now: "2026-11-28T10:00:00.000Z" });
+  assert.match((await handoffContextProvider({ stateRoot, projectId: "project-x", branch: "payments" })).markdown, /Next step: PAYMENTS:/);
+  const ambiguous = await handoffContextProvider({ stateRoot, projectId: "project-x", branch: "main" });
+  assert.equal(ambiguous.title, "Session Handoffs on Other Branches");
+  assert.deepEqual(ambiguous.items.map((item) => item.branch), ["reports", "payments"]);
+  assert.doesNotMatch(ambiguous.markdown, /Next step:/);
+  // loadContextExtras passes the branch through to the provider.
+  const { sections } = await loadContextExtras({ projectRoot: root, stateRoot, projectId: "project-x", branch: "reports" });
+  assert.match(sections.find((section) => section.id === "handoff").markdown, /Next step: REPORTS:/);
+});
+
 test("handoff and instinct providers surface session memory and learned behaviors", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "context-extras-memory-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

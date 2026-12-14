@@ -118,3 +118,11 @@ test("query and project name enforce explicit length limits", () => {
     /at most 120/
   );
 });
+
+test("delivery hints distinguish logistics from food and ordinary words from forms", () => {
+  assert.equal(expandUiUxQuery("логистика доставки"), "логистика доставки logistics delivery");
+  assert.equal(expandUiUxQuery("доставка медицинских товаров"), "доставка медицинских товаров healthcare logistics delivery");
+  assert.equal(expandUiUxQuery("доставка еды"), "доставка еды food restaurant");
+  assert.equal(expandUiUxQuery("форма подтверждения доставки"), "форма подтверждения доставки form logistics delivery");
+  assert.equal(expandUiUxQuery("платформа"), "платформа");
+});

@@ -215,7 +215,12 @@ export class SessionStore {
       session_id: String(input.sessionId || ""),
       ...record
     };
-    const fileName = `${savedAt.replace(/\D/g, "").slice(0, 14)}-${slug(record.topic)}.json`;
+    // The id's random part is in the name: two clients saving in one second
+    // with topics that slug alike (any two non-Latin topics slug to
+    // "session") would otherwise write one path, and the later record would
+    // replace the earlier one without a word. Older names are still read —
+    // readers list every *.json and order by saved_at, never by name.
+    const fileName = `${savedAt.replace(/\D/g, "").slice(0, 14)}-${slug(record.topic)}-${id.slice(-8)}.json`;
     const filePath = path.join(this.directoryFor(scopeKey), fileName);
     await atomicWriteJson(filePath, stored);
     return { record: stored, path: filePath };
@@ -419,9 +424,16 @@ export function sessionAgeDays(record, now = new Date().toISOString()) {
  * @param {{ record: object | null, tasks?: object[], git?: object, freshness?: object, instincts?: string, drafts?: object[], now?: string }} input
  * @returns {string}
  */
-export function renderResumeBriefing({ record, tasks = [], git = null, freshness = null, instincts = "", drafts = [], now = new Date().toISOString() }) {
+export function renderResumeBriefing({ record, tasks = [], git = null, freshness = null, instincts = "", drafts = [], selection = null, now = new Date().toISOString() }) {
   const lines = [];
-  if (!record) {
+  const ambiguous = !record && selection?.match === "ambiguous";
+  if (ambiguous) {
+    lines.push(
+      `NO HANDOFF FOR BRANCH ${selection.branch}. Other branches of this repository have handoffs; none was loaded, because guessing would hand you another task's next step.`,
+      "Load the one for this work with resume_session(session_id), or start fresh:",
+      ...selection.candidates.map((item) => `- ${item.id} [${item.branch || "no branch"}] ${item.saved_at} ${item.topic}${item.next_step ? ` — next: ${item.next_step}` : ""}${item.last_verified ? ` — last verified: ${item.last_verified}` : ""}`)
+    );
+  } else if (!record) {
     lines.push("NO SAVED SESSION for this project. Run save_session at the end of a session to create one.");
   } else {
     const age = sessionAgeDays(record, now);
@@ -435,6 +447,9 @@ export function renderResumeBriefing({ record, tasks = [], git = null, freshness
       `PROJECT: ${record.project_name || record.project_path} (${record.topic})`,
       `SAVED: ${record.saved_at}${age > STALE_AFTER_DAYS ? ` — WARNING: ${Math.floor(age)} days ago, things may have changed` : ""}`,
       record.task_id ? `TASK: ${record.task_id}` : "",
+      selection?.match === "other_branch"
+        ? `BRANCH: saved on ${record.branch || "no branch"}, and you are on ${selection.branch} — the only line of work with a handoff. Confirm it is this work before continuing.`
+        : null,
       "",
       "WHAT WE'RE BUILDING:",
       record.building || record.topic,
@@ -473,7 +488,9 @@ export function renderResumeBriefing({ record, tasks = [], git = null, freshness
   lines.push(
     "",
     "════════════════════════════════════════════════",
-    isHookDraft(record)
+    ambiguous
+      ? "Pick the handoff for this branch's work before touching files."
+      : isHookDraft(record)
       ? "This is a draft, not a handoff. Reconstruct the state from git and the working tree, then confirm it with save_session(confirm_hook_draft: true)."
       : "Ready to continue. Confirm the next step before touching files."
   );

@@ -249,6 +249,50 @@ test("design-first gate rejects application changes before design-system approva
   assert.match(result.errors.join("\n"), /src\/App\.tsx/);
 });
 
+test("design-first gate allows only the standard Frontend QA report and timestamped runner artifacts", () => {
+  const direction = approveDirectionState(directionReadyState(), {
+    directionId: "calm-ops",
+    approver: "product-owner",
+    evidence: "Direction review meeting 2026-07-26."
+  });
+  const approvalInput = {
+    approver: "product-owner",
+    evidence: "Design system review 2026-07-26.",
+    documents: completedDocuments(),
+    documentHashes: {
+      design_brief: "brief",
+      design_system: "system",
+      ui_inventory: "inventory",
+      visual_acceptance: "acceptance"
+    }
+  };
+  const qaOutputs = approveDesignSystemState(direction.state, {
+    ...approvalInput,
+    dirtyFiles: [
+      ".ai-dev/frontend-qa-report.md",
+      ".ai-dev/frontend-qa/2026-12-14T01-07-36-130Z/root__desktop__default.png",
+      ".ai-dev/frontend-qa/2026-12-14T01-07-36-130Z/visual-diffs/root__desktop__default.png"
+    ]
+  });
+  assert.equal(qaOutputs.ok, true);
+
+  const arbitraryOutputs = approveDesignSystemState(direction.state, {
+    ...approvalInput,
+    dirtyFiles: [
+      ".ai-dev/frontend-qa-report.md",
+      ".ai-dev/front-final-captures/root__desktop__default.png",
+      ".ai-dev/frontend-qa/latest/root__desktop__default.png",
+      ".ai-dev/frontend-qa/2026-12-14T01-07-36-130Z/notes.md",
+      "public/customer.png"
+    ]
+  });
+  assert.equal(arbitraryOutputs.ok, false);
+  assert.match(arbitraryOutputs.errors.join("\n"), /front-final-captures/);
+  assert.match(arbitraryOutputs.errors.join("\n"), /frontend-qa\/latest/);
+  assert.match(arbitraryOutputs.errors.join("\n"), /notes\.md/);
+  assert.match(arbitraryOutputs.errors.join("\n"), /public\/customer\.png/);
+});
+
 test("completed documents pass structural validation", () => {
   assert.deepEqual(validateFrontendDocuments(completedDocuments()), []);
 });

@@ -374,3 +374,16 @@ test("persisting writes an unapproved draft, refuses to clobber, then overwrites
   });
   assert.equal(overwritten.persistence.action, "overwritten");
 });
+
+test("two design drafts competing for the same path cannot overwrite each other", async (t) => {
+  const { registry, projectRoot } = await createFixture(t);
+  const generate = registry.handlers.get("generate_ui_ux_design_system");
+  const results = await Promise.allSettled(["operations dashboard", "delivery"].map((query) =>
+    generate({ query, project_path: projectRoot, persist: true })
+  ));
+  const saved = results.filter((r) => r.status === "fulfilled");
+  assert.equal(saved.length, 1);
+  assert.match(results.find((r) => r.status === "rejected").reason.message, /already exists/);
+  const text = await fs.readFile(path.join(projectRoot, saved[0].value.persistence.path), "utf8");
+  assert.ok(text.includes(saved[0].value.request.query));
+});

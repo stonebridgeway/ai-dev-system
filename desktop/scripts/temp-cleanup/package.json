@@ -1,0 +1,7 @@
+{
+  "name": "ai-dev-temp-cleanup",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Literal-path cleanup for temp 0.9.4 in the Windows build toolchain",
+  "main": "index.cjs"
+}
