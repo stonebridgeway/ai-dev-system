@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { atomicWriteJson } from "./atomic-files.mjs";
+import { atomicWriteJson, withExclusiveFile } from "./atomic-files.mjs";
 import { memoryScopeKeys } from "./project-identity.mjs";
 
 /**
@@ -144,6 +144,29 @@ function scopeKeyOf(item) {
   return item.repository_id || item.project_id || "";
 }
 
+// The same pattern may occur in multiple repositories, or be recorded again
+// after retirement. update_instinct only receives an id, so it must be unique
+// across the entire store. Keep the original id for its first owner.
+function availableId(base, reserved) {
+  let id = base;
+  for (let suffix = 2; reserved.has(id); suffix += 1) id = `${base}-${suffix}`;
+  return id;
+}
+
+function distinguishLegacyIds(items) {
+  const reserved = new Set(items.map((item) => item.id));
+  if (reserved.size === items.length) return items;
+  const seen = new Set();
+  for (const item of items) {
+    if (seen.has(item.id)) {
+      item.id = availableId(item.id, reserved);
+      reserved.add(item.id);
+    }
+    seen.add(item.id);
+  }
+  return items;
+}
+
 /**
  * First write under a repository id adopts the instincts an older project id
  * recorded, so memory written before worktrees were unified stays visible.
@@ -172,7 +195,7 @@ export class InstinctStore {
   async read() {
     try {
       const parsed = JSON.parse(await fs.readFile(this.filePath, "utf8"));
-      return { ...emptyStore(), ...parsed, instincts: Array.isArray(parsed.instincts) ? parsed.instincts : [] };
+      return { ...emptyStore(), ...parsed, instincts: Array.isArray(parsed.instincts) ? distinguishLegacyIds(parsed.instincts) : [] };
     } catch (error) {
       if (error?.code === "ENOENT") return emptyStore();
       throw error;
@@ -180,7 +203,9 @@ export class InstinctStore {
   }
 
   async update(mutator) {
-    this.queue = this.queue.catch(() => undefined).then(async () => {
+    // The queue orders this process's writers; the file lock orders this
+    // process against the other clients' servers.
+    this.queue = this.queue.catch(() => undefined).then(() => withExclusiveFile(this.filePath, async () => {
       const store = await this.read();
       const next = (await mutator(store)) ?? store;
       next.schema_version = STORE_SCHEMA_VERSION;
@@ -188,7 +213,7 @@ export class InstinctStore {
       next.instincts = (next.instincts || []).slice(-5_000);
       await atomicWriteJson(this.filePath, next);
       return next;
-    });
+    }));
     return this.queue;
   }
 
@@ -212,17 +237,17 @@ export class InstinctStore {
     let result;
     await this.update((store) => {
       migrateScope(store, keys);
-      const id = instinctId(trigger, action);
       const candidate = { trigger, action };
-      const existing = store.instincts.find((item) => item.status !== "retired" && (
-        (item.id === id || similar(item, candidate))
-        && (item.scope === "global" || scope === "global" || inScope(item, keys))
-      ));
+      const existing = store.instincts.find((item) => item.status !== "retired"
+        && item.scope === scope && (scope === "global" || inScope(item, keys))
+        && ((item.trigger === trigger && item.action === action) || similar(item, candidate)));
       const evidence = { at: now, kind: "observe", note: normalize(input.note), task_id: String(input.taskId || ""), source };
       if (existing) {
         const added = Math.max(1, Number(input.observations) || 1);
         existing.observations += added;
-        existing.confidence = round(clamp(Math.max(existing.confidence + CONFIRM_STEP * added, initialConfidence(existing.observations))));
+        const reinforced = Math.max(existing.confidence + CONFIRM_STEP * added, initialConfidence(existing.observations));
+        const ceiling = source === "import" ? Math.max(existing.confidence, 0.7) : CONFIDENCE_CEILING;
+        existing.confidence = round(clamp(Math.min(ceiling, reinforced)));
         existing.last_observed_at = now;
         existing.updated_at = now;
         existing.evidence = [...existing.evidence.slice(-19), evidence];
@@ -232,7 +257,7 @@ export class InstinctStore {
       }
       const observations = Math.max(1, Number(input.observations) || 1);
       const instinct = {
-        id,
+        id: availableId(instinctId(trigger, action), new Set(store.instincts.map((item) => item.id))),
         trigger,
         action,
         domain,
@@ -354,16 +379,16 @@ export class InstinctStore {
     const groups = new Map();
     for (const item of store.instincts) {
       if (item.status === "retired" || item.scope !== "project") continue;
-      const key = item.id;
+      const key = JSON.stringify([item.trigger.toLowerCase(), item.action.toLowerCase()]);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(item);
     }
     const candidates = [];
-    for (const [id, items] of groups) {
+    for (const items of groups.values()) {
       const projects = new Set(items.map(scopeKeyOf)).size;
       const average = items.reduce((sum, item) => sum + item.confidence, 0) / items.length;
       if (projects >= 2 && average >= 0.8) {
-        candidates.push({ id, projects, average_confidence: round(average), domain: items[0].domain, trigger: items[0].trigger, action: items[0].action });
+        candidates.push({ id: items[0].id, projects, average_confidence: round(average), domain: items[0].domain, trigger: items[0].trigger, action: items[0].action });
       }
     }
     return candidates;
@@ -380,7 +405,7 @@ export class InstinctStore {
     const items = await this.list({ repositoryId, projectId });
     const groups = new Map();
     for (const item of items) {
-      const key = `${item.scope}:${item.domain}`;
+      const key = `${item.scope}:${scopeKeyOf(item)}:${item.domain}`;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(item);
     }
@@ -429,7 +454,7 @@ export class InstinctStore {
         repositoryId: targetScope === "project" ? repositoryId || entry.repository_id : "",
         projectId: targetScope === "project" ? projectId || entry.project_id : "",
         projectName: targetScope === "project" ? projectName || entry.project_name : "",
-        confidence: Number.isFinite(Number(entry.confidence)) ? Math.min(0.7, Number(entry.confidence)) : undefined,
+        confidence: Math.min(0.7, Number.isFinite(Number(entry.confidence)) ? Number(entry.confidence) : initialConfidence(entry.observations)),
         observations: entry.observations,
         source: "import",
         note: `imported${entry.id ? ` from ${entry.id}` : ""}`

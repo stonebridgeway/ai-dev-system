@@ -113,8 +113,8 @@ async function startFixtureServer() {
     body { margin: 0; color: #17202a; background: #f4f7f9; font-family: Arial, sans-serif; }
     main { width: min(100% - 32px, 760px); margin: 48px auto; padding: 32px; background: #fff; border: 1px solid #d8e0e7; }
     label { display: block; margin: 20px 0 6px; }
-    input { width: 100%; min-height: 42px; padding: 8px 10px; }
-    button { min-height: 42px; margin-top: 16px; padding: 8px 16px; }
+    input { color: #17202a; background: #fff; width: 100%; min-height: 42px; padding: 8px 10px; }
+    button { color: #fff; background: #163f60; min-height: 42px; margin-top: 16px; padding: 8px 16px; }
     #status { min-height: 24px; margin-top: 16px; }
     @media (max-width: 520px) { main { margin: 20px auto; padding: 20px; } }
   </style>
@@ -219,6 +219,36 @@ async function approvePreparedProduct(projectRoot, references) {
     evidence: "Approved complete tokens, states, responsive rules, and baseline mapping."
   });
 }
+
+test("explicit new product and redesign requests take priority over dashboard maintenance hints", async (t) => {
+  const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), "frontend-product-mode-"));
+  t.after(() => fs.rm(projectRoot, { recursive: true, force: true }));
+  for (const [task, mode] of [
+    ["Build a new dashboard", "new"],
+    ["Сделай новую панель с адаптивным интерфейсом", "new"],
+    ["Redesign the existing dashboard UI", "redesign"],
+    ["Редизайн интерфейса админки", "redesign"],
+    ["Fix a responsive bug in the existing dashboard UI", "maintenance"]
+  ]) {
+    const result = await call("frontend_product_builder", { project_path: projectRoot, task });
+    assert.equal(result.mode, mode, task);
+  }
+});
+
+test("updating the frontend brief keeps its Markdown in sync with saved context", async (t) => {
+  const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), "frontend-product-brief-"));
+  t.after(() => fs.rm(projectRoot, { recursive: true, force: true }));
+  const project = { project_path: projectRoot };
+  await call("prepare_frontend_product", { ...project, context: { audience: "Original audience" } });
+  const audience = "Диспетчеры доставки";
+  await call("update_frontend_product_brief", { ...project, context: { audience } });
+  const root = path.join(projectRoot, ".ai-dev", "frontend");
+  const saved = JSON.parse(await fs.readFile(path.join(root, "product-quality.json"), "utf8"));
+  assert.equal(saved.context.audience, audience);
+  const markdown = await fs.readFile(path.join(root, "design-brief.md"), "utf8");
+  assert.ok(markdown.includes(audience));
+  assert.doesNotMatch(markdown, /Original audience/);
+});
 
 test("frontend product tools enforce preparation, direction approval, and pre-code design gate", async (t) => {
   const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), "frontend-product-tools-"));
@@ -347,6 +377,10 @@ test("frontend product tools enforce preparation, direction approval, and pre-co
     gate: "implementation"
   });
   assert.equal(gate.ok, true);
+  const status = await call("reference_factory_status", { project_path: projectRoot });
+  assert.equal(status.design_system_approved, true);
+  assert.deepEqual(status.coverage_blockers, []);
+  assert.match(status.next_step, /Implementation may proceed/);
 });
 
 test("strict visual workflow requires browser evidence and independent scorecard before handoff", { skip: requiresFrontendQaRunner }, async (t) => {
@@ -396,7 +430,7 @@ test("strict visual workflow requires browser evidence and independent scorecard
     write_report: false,
     update_registry: false
   });
-  assert.equal(capture.gate, "pass");
+  assert.equal(capture.gate, "pass", JSON.stringify(capture.results));
 
   const referencesDir = path.join(projectRoot, ".ai-dev", "frontend", "references");
   const references = [];

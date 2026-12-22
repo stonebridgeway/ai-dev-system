@@ -6,7 +6,7 @@
  * a stub cannot answer — that the pinned export, loaded through the real
  * runtime, actually produces a normalized 1024-dimension vector — so it skips
  * with a reason where the model is not installed, and runs in
- * `.github/workflows/dense-eval.yml`, which downloads it first.
+ * `.github/workflows/dense-eval.yml`, which downloads and requires it.
  *
  * It is written as the acceptance criterion rather than as a smoke test: the
  * width, the norm, and that two different sentences are not the same vector.
@@ -21,12 +21,15 @@ import { readDenseManifest, verifyDenseModelDirectory } from "./dense-manifest.m
 const manifest = readDenseManifest();
 const modelDir = defaultOnnxModelDir({ env: process.env });
 const verified = await verifyDenseModelDirectory({ manifest, dir: modelDir });
-const skip = verified.ready
-  ? false
+const unavailable = verified.ready
+  ? undefined
   : `the pinned export is not in ${modelDir} (${verified.missing.length} file(s) missing, `
-    + `${verified.mismatched.length} mismatched). Run \`npm run setup -- --dense\`.`;
+    + `${verified.mismatched.length} mismatched). Run \`npm run setup -- --model\`.`;
 
-test("the pinned export embeds text into normalized vectors of the promised width", { skip }, async (t) => {
+const required = process.env.AI_DEV_REQUIRE_ONNX_INFERENCE === "1";
+
+test("the pinned export embeds text into normalized vectors of the promised width", { skip: required ? false : unavailable }, async (t) => {
+  assert.ok(verified.ready, unavailable);
   const runtime = createOnnxDenseRuntime({
     modelDir,
     manifest,

@@ -40,12 +40,13 @@ export const UI_UX_PRO_MAX_STACKS = Object.freeze([
 
 const domainSet = new Set(UI_UX_PRO_MAX_DOMAINS);
 const stackSet = new Set(UI_UX_PRO_MAX_STACKS);
+const FOOD_DELIVERY = /ресторан|доставк[а-яё]*\s+(?:готовой\s+)?ед(?:а|ы|у|ой|е)(?![а-яё])/iu;
 const RUSSIAN_QUERY_HINTS = Object.freeze([
   [/доступн/iu, "accessibility"],
   [/фокус/iu, "focus"],
   [/клавиат/iu, "keyboard"],
   [/контраст/iu, "contrast"],
-  [/форм/iu, "form"],
+  [/(?:^|[^а-яё])форм(?:а|ы|у|е|ой|ам|ами|ах)?(?![а-яё])/iu, "form"],
   [/навигац/iu, "navigation"],
   [/кноп/iu, "button"],
   [/типограф/iu, "typography"],
@@ -74,7 +75,7 @@ const RUSSIAN_QUERY_HINTS = Object.freeze([
   [/медицин|здоров/iu, "healthcare"],
   [/образован/iu, "education"],
   [/недвижим/iu, "real estate"],
-  [/ресторан|доставк.*ед/iu, "food restaurant"],
+  [FOOD_DELIVERY, "food restaurant"],
   [/аналитик/iu, "analytics"],
   [/безопасн/iu, "security"],
   [/корпоратив|предприяти/iu, "enterprise"],
@@ -106,7 +107,58 @@ export function expandUiUxQuery(query) {
   for (const [pattern, keywords] of RUSSIAN_QUERY_HINTS) {
     if (pattern.test(query)) hints.push(keywords);
   }
+  if (/логистик|доставк/iu.test(query) && !FOOD_DELIVERY.test(query)) hints.push("logistics delivery");
   return hints.length ? `${query} ${[...new Set(hints)].join(" ")}` : query;
+}
+
+// The catalogue indexes "form" and "feedback" as products in their own
+// right. Only focus a transactional brief when *both* the physical shipment
+// and a handoff action are present. Keep the original text in request.query.
+function isDeliveryConfirmation(query) {
+  const shipment = /\b(?:deliver(?:y|ies)|shipments?|parcels?|freight|cargo|couriers?|logistics)\b|(?:^|[^а-яё])(?:доставк|доставлен|груз|посылк|отправлени|курьер|логистик)/iu;
+  const action = /\b(?:confirm(?:ation|ing|ed)?|hand[ -]?off|proof of delivery|assign(?:ment|ing)?|acceptance)\b|подтвер[дж]|передач|при[её]мк|назнач/iu;
+  if (!shipment.test(query) || !action.test(query)) return false;
+  if (FOOD_DELIVERY.test(query) || /\b(?:food|meals?|takeout|restaurant|pizza|newsletter|subscribe|survey|landing|software|continuous delivery)\b|рассылк|подписк|опрос|лендинг/iu.test(query)) return false;
+  return !/\b(?:e-?mail|message|content)\s+delivery\b|доставк[а-яё]*\s+(?:электронн[а-яё]*\s+)?(?:письм|писем|сообщени|уведомлени)/iu.test(query);
+}
+
+function productSearchQuery(query) {
+  return isDeliveryConfirmation(query) ? "logistics delivery status updates" : expandUiUxQuery(query);
+}
+
+/**
+ * The helper only has marketing landing pages. For a delivery handoff, keep
+ * its palette, typography, styles and dials, but give both representations
+ * the same task-specific pattern and identify the local adaptation.
+ */
+export function adaptUiUxDesign(query, design, markdown) {
+  if (!isDeliveryConfirmation(query) || design.category !== "Logistics/Delivery") return { design, markdown };
+  const owner = /\b(?:owner|assignee|assign\w*)\b|ответствен|назнач/iu.test(query);
+  const pattern = {
+    name: owner ? "Delivery owner confirmation" : "Delivery handoff confirmation",
+    sections: owner
+      ? "Shipment and current status → Select responsible owner → Confirm assignment → Updated status"
+      : "Shipment and current status → Review handoff details → Confirm delivery → Updated status",
+    cta_placement: "One primary confirmation button after the required fields, in keyboard order.",
+    color_strategy: "Pair status colors with text labels and keep the keyboard focus visible.",
+    conversion: "Prevent duplicate submissions. Announce success or explain the error and preserve input for retry."
+  };
+  const avoid = ["Ambiguous shipment identity", "Duplicate confirmation", "Color-only feedback"];
+  const section = [
+    "### Pattern",
+    "> AI Dev adaptation for a logistics workflow.",
+    "- **Name:** " + pattern.name,
+    "- **Sections:** " + pattern.sections,
+    "- **CTA Placement:** " + pattern.cta_placement,
+    "- **Color Strategy:** " + pattern.color_strategy,
+    "- **Completion:** " + pattern.conversion
+  ].join("\n");
+  return {
+    design: { ...design, pattern, anti_patterns: avoid.join(" + "), pattern_source: "AI Dev" },
+    markdown: markdown
+      .replace(/^### Pattern\r?\n(?:[^\n]*\n)*?(?=^### )/mu, section + "\n\n")
+      .replace(/^### Avoid \(Anti-patterns\)\r?\n(?:- [^\n]*\n)+/mu, "### Avoid (Anti-patterns)\n- " + avoid.join("\n- ") + "\n")
+  };
 }
 
 function boundedText(value, label, { required = true, maxLength } = {}) {
@@ -173,7 +225,9 @@ export function normalizeUiUxKnowledgeInput({
   const normalizedQuery = boundedText(query, "query", { maxLength: 500 });
   return {
     query: normalizedQuery,
-    search_query: expandUiUxQuery(normalizedQuery),
+    search_query: normalizedStack || (normalizedDomain && normalizedDomain !== "product")
+      ? expandUiUxQuery(normalizedQuery)
+      : productSearchQuery(normalizedQuery),
     domain: normalizedDomain,
     stack: normalizedStack,
     max_results: clampedInteger(max_results, {
@@ -203,7 +257,9 @@ export function normalizeUiUxDesignInput({
   const normalizedQuery = boundedText(query, "query", { maxLength: 500 });
   return {
     query: normalizedQuery,
-    search_query: expandUiUxQuery(normalizedQuery),
+    search_query: isDeliveryConfirmation(normalizedQuery)
+      ? productSearchQuery(normalizedQuery) + " accessible keyboard focus navigation"
+      : expandUiUxQuery(normalizedQuery),
     project_name: boundedText(project_name, "project_name", {
       required: false,
       maxLength: 120

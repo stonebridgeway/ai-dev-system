@@ -1,5 +1,6 @@
 import { listDecisions, summarizeDecisions } from "./decision-ledger.mjs";
 import { InstinctStore } from "./instincts.mjs";
+import { chooseResumeSession } from "./resume-selection.mjs";
 import { SessionStore, hookDraftCaveat, isHookDraft, sessionAgeDays } from "./session-memory.mjs";
 
 /**
@@ -35,15 +36,33 @@ export async function decisionsContextProvider({ projectRoot }) {
 }
 
 /**
- * Latest substantive session handoff for the project: next step, blockers,
- * and approaches that already failed (so they are not retried).
+ * The session handoff for the branch being worked on: next step, blockers,
+ * and approaches that already failed (so they are not retried). Chosen as
+ * resume_session chooses (resume-selection.mjs) — the branch's newest, not the
+ * repository's: a task begun on payments must not be handed the reports
+ * branch's next step. With handoffs only from several other branches none is
+ * given, and the section lists them to pick with resume_session(session_id).
  *
- * @param {{ stateRoot?: string, repositoryId?: string, projectId?: string }} input
+ * @param {{ stateRoot?: string, repositoryId?: string, projectId?: string, branch?: string }} input
  * @returns {Promise<{ id: string, title: string, markdown: string, items: object[] } | null>}
  */
-export async function handoffContextProvider({ stateRoot, repositoryId, projectId }) {
+export async function handoffContextProvider({ stateRoot, repositoryId, projectId, branch = "" }) {
   if (!stateRoot || !(repositoryId || projectId)) return null;
-  const record = await new SessionStore({ stateRoot }).latest({ repositoryId, projectId });
+  const store = new SessionStore({ stateRoot });
+  const selection = chooseResumeSession(await store.list({ repositoryId, projectId }, { limit: 200, substantiveOnly: true }), { branch });
+  if (selection.match === "ambiguous") {
+    return {
+      id: "handoff",
+      title: "Session Handoffs on Other Branches",
+      markdown: [
+        `- No handoff for branch ${selection.branch}; none is given here, so another task's next step is not taken for this one's. Load the one for this work with resume_session(session_id):`,
+        ...selection.candidates.map((item) => `  - ${item.id} [${item.branch || "no branch"}] ${item.saved_at}: ${item.topic}${item.next_step ? ` — next: ${item.next_step}` : ""}`),
+        "- Historical reference only: verify the working tree before acting on it."
+      ].join("\n"),
+      items: selection.candidates.map((item) => ({ id: item.id, saved_at: item.saved_at, branch: item.branch, candidate: true }))
+    };
+  }
+  const record = selection.record;
   if (!record) return null;
   const age = sessionAgeDays(record);
   // The newest record may be a hook capture nobody confirmed. It still carries
@@ -52,6 +71,7 @@ export async function handoffContextProvider({ stateRoot, repositoryId, projectI
   const lines = [
     ...(draft ? [`- ${hookDraftCaveat(record)}`] : []),
     `- Saved ${record.saved_at}${age > 7 ? ` (WARNING: ${Math.floor(age)} days ago; verify against git before trusting it)` : ""}${record.task_id ? `, task ${record.task_id}` : ""}: ${record.topic}`,
+    ...(selection.match === "other_branch" ? [`- Saved on branch ${record.branch || "none"}, and this is ${selection.branch}: the only line of work with a handoff. Confirm it is this work.`] : []),
     `- Next step: ${record.next_step || "not recorded"}`
   ];
   for (const item of (record.failed ?? []).slice(0, 3)) lines.push(`- Do not retry: ${item.approach} (${item.reason || "reason not recorded"})`);
@@ -61,7 +81,7 @@ export async function handoffContextProvider({ stateRoot, repositoryId, projectI
     id: "handoff",
     title: draft ? "Last Session Handoff (unconfirmed hook draft)" : "Last Session Handoff",
     markdown: lines.join("\n"),
-    items: [{ id: record.id, saved_at: record.saved_at, task_id: record.task_id, unconfirmed: draft }]
+    items: [{ id: record.id, saved_at: record.saved_at, task_id: record.task_id, branch: record.branch ?? "", match: selection.match, unconfirmed: draft }]
   };
 }
 
@@ -93,12 +113,12 @@ export async function instinctsContextProvider({ stateRoot, repositoryId, projec
  * @param {{ projectRoot: string, stateRoot?: string, repositoryId?: string, projectId?: string, task?: string, stack?: string[], providers?: Function[] }} input
  * @returns {Promise<{ sections: object[], errors: string[] }>}
  */
-export async function loadContextExtras({ projectRoot, stateRoot = "", repositoryId = "", projectId = "", task = "", stack = [], providers = CONTEXT_EXTRA_PROVIDERS }) {
+export async function loadContextExtras({ projectRoot, stateRoot = "", repositoryId = "", projectId = "", branch = "", task = "", stack = [], providers = CONTEXT_EXTRA_PROVIDERS }) {
   const sections = [];
   const errors = [];
   for (const provider of providers) {
     try {
-      const section = await provider({ projectRoot, stateRoot, repositoryId, projectId, task, stack });
+      const section = await provider({ projectRoot, stateRoot, repositoryId, projectId, branch, task, stack });
       if (section?.markdown) sections.push(section);
     } catch (error) {
       errors.push(`${provider.name || "provider"}: ${error instanceof Error ? error.message : String(error)}`);

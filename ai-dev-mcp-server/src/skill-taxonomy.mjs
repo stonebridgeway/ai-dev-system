@@ -111,6 +111,7 @@ const EXPLICIT_GROUPS = new Map([
   ["container-deployment-reviewer", "devops-infrastructure"],
   ["application-security-reviewer", "security"],
   ["secrets-dependencies-auditor", "security"],
+  ["ar-security-review", "security"],
   ["data-pipeline-engineer", "data-ai"],
   ["llm-integration-engineer", "data-ai"],
   ["full-output-enforcement", "testing-quality"],
@@ -140,6 +141,7 @@ const RELATED_SKILLS = new Map([
   ["container-deployment-reviewer", ["devops-release-engineer", "application-security-reviewer", "secrets-dependencies-auditor"]],
   ["application-security-reviewer", ["secrets-dependencies-auditor", "api-contract-reviewer", "code-reviewer"]],
   ["secrets-dependencies-auditor", ["application-security-reviewer", "devops-release-engineer", "container-deployment-reviewer"]],
+  ["ar-security-review", ["secrets-dependencies-auditor", "application-security-reviewer", "code-reviewer"]],
   ["data-pipeline-engineer", ["backend-api-engineer", "database-migration-guardian", "code-reviewer"]],
   ["llm-integration-engineer", ["data-pipeline-engineer", "backend-api-engineer", "application-security-reviewer"]],
   ["design-taste-frontend", ["frontend-polisher", "image-to-code", "frontend-quality-gate"]],
@@ -315,6 +317,33 @@ export function canonicalSkillGroup(value) {
   ]);
   const resolved = aliases.get(normalized) || normalized;
   return SKILL_GROUPS.some((group) => group.id === resolved) ? resolved : "";
+}
+
+// Catalogue searches need whole terms. Free-form task inference also matches
+// fragments (for example, "тест" inside "протест"), which would invent hits.
+const SEARCH_ALIASES = new Map([
+  ["безопасность", ["security", "security"]],
+  ["проверка безопасности", ["security", "security-review"]],
+  ["тесты", ["testing-quality", "test"]],
+  ["тестирование", ["testing-quality", "test"]],
+  ["ревью", ["testing-quality", "review"]],
+  ["код ревью", ["testing-quality", "code-review"]],
+  ["ревью кода", ["testing-quality", "code-review"]],
+  ["качество кода", ["testing-quality", "code-review"]],
+  ["проверка качества", ["testing-quality", "quality"]],
+  ["фронтенд", ["frontend-ui", "frontend"]],
+  ["фронтэнд", ["frontend-ui", "frontend"]],
+  ["сайт", ["frontend-ui", "landing"]],
+  ["бэкенд", ["backend-api", "backend"]],
+  ["база данных", ["backend-api", "database"]],
+  ["дизайн", ["design-content", "design"]],
+  ["документация", ["knowledge-productivity", "docs"]],
+  ["поиск по проекту", ["repository-workflows", "codebase"]],
+  ["репозиторий", ["repository-workflows", "repo"]]
+]);
+
+export function skillSearchAlias(query) {
+  return SEARCH_ALIASES.get(query.toLowerCase().trim().replace(/[\s-]+/g, " "));
 }
 
 export function inferTaskSkillGroups(task, context = "") {

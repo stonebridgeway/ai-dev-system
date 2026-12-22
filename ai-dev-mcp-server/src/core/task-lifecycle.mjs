@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteJson } from "./atomic-files.mjs";
+import { withFileLock } from "./file-lock.mjs";
 import { INTENT } from "./intent-patterns.mjs";
 import { resolveProjectIdentity } from "./project-identity.mjs";
 import { taskRequestsDiagram, taskRequiresFrontendProductWorkflow } from "./skill-router.mjs";
@@ -182,13 +183,15 @@ export class TaskStore {
   }
 
   async update(id, mutate) {
-    return this.lock(id, async () => {
+    // Two clients can work one task, each through its own server process.
+    // Snapshot creation can outlive a lock's stale interval in a large tree.
+    return this.lock(id, () => withFileLock(this.taskPath(id), async () => {
       const record = await this.read(id);
       const next = await mutate(structuredClone(record));
       next.updated_at = now();
       await atomicWriteJson(this.taskPath(id), next);
       return next;
-    });
+    }, { heartbeatMs: 10_000 }));
   }
 
   async checkpoint(id, { summary, changedFiles = [], criteria = [], notes = "" }) {

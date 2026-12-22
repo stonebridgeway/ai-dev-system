@@ -110,6 +110,18 @@ test("outcome store keeps idempotent attempts but scores one completed task", as
     assert.equal(status.verification_attempts, 1);
     assert.equal(status.summaries["feature-builder"].attempts, 1);
     assert.equal(status.summaries["feature-builder"].passed, 1);
+    const review = { verdict: "rejected", reviewer: { human_confirmed: false }, notes: "needs revision" };
+    await store.applyPilotReview(input.task.id, review);
+    const reviewed = await store.status();
+    assert.equal(reviewed.summaries["feature-builder"].failed, 1);
+    const rebuilt = await store.rebuildFromCompletedTasks([input]);
+    assert.deepEqual(rebuilt.summaries, reviewed.summaries);
+    assert.deepEqual((await store.read()).outcomes[0].human_review, review);
+    await store.recordCompletion(input);
+    assert.deepEqual((await store.status()).summaries, reviewed.summaries);
+    const next = { ...input, verification: { ...input.verification, id: "another-verification" } };
+    await store.rebuildFromCompletedTasks([next]);
+    assert.equal((await store.read()).outcomes[0].human_review, null);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

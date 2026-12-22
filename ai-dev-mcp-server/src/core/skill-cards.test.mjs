@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  mergeSkillCards,
   renderSkillCard,
   skillCardPolicy,
   skillCardPublic,
@@ -127,4 +128,13 @@ test("a card that says the same thing is not rewritten for its stamp alone", () 
   assert.equal(skillCardUnchanged(monday, edited), false);
   // Nothing on disk is not "unchanged".
   assert.equal(skillCardUnchanged("", monday), false);
+});
+
+test("selective card refresh preserves unrelated live entries and prunes missing sources", () => {
+  const other = { source: "external/example", name: CUSTOM_SKILL.name };
+  const removed = { source: "custom", name: "deleted" };
+  const changed = { ...CUSTOM_SKILL, description: "updated" };
+  const live = [CUSTOM_SKILL, other];
+  assert.deepEqual(mergeSkillCards(live, [CUSTOM_SKILL, other, removed], [changed]), [changed, other]);
+  assert.deepEqual(mergeSkillCards(live, [CUSTOM_SKILL, other], []), live);
 });

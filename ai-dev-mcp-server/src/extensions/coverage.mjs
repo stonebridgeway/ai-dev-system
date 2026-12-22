@@ -84,11 +84,13 @@ async function changedFilesOf(projectRoot, baseRef) {
 
 function nextStep(ranked, changedCount, totals) {
   if (!ranked.gaps.length) {
+    if (ranked.scope === "changed") return "No uncovered lines or functions in the changed files present in this report.";
     return changedCount
       ? "Every line the report covers is covered. Nothing to add for this change."
       : "Nothing uncovered in the report. The change set is empty, so this is the whole project's answer.";
   }
   if (ranked.scope === "project") {
+    if (ranked.changed_files_in_report) return `Showing gaps across the whole project (${totals.line_percent}% of lines covered).`;
     return changedCount
       ? "None of the changed files appear in the report, so this ranks the whole project. Check that the report is current and covers the changed paths."
       : `The change set is empty, so this ranks the whole project (${totals.line_percent}% of lines covered).`;

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { spawn } from "node:child_process";
+import { spawn } from "./core/session-spawn.mjs";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { execFileWithInput } from "./core/input-process-runner.mjs";
@@ -13,12 +13,14 @@ import {
   SKILL_GROUPS,
   SKILL_TAXONOMY_SCHEMA_VERSION,
   canonicalSkillGroup,
+  skillSearchAlias,
   classifySkill,
   summarizeSkillTaxonomy
 } from "./skill-taxonomy.mjs";
 import { enrichSkillQuality } from "./skill-quality.mjs";
 import {
   atomicAppendFile,
+  withExclusiveFile,
   atomicWriteFile,
   atomicWriteIfChanged,
   atomicWriteJson
@@ -38,10 +40,14 @@ import {
   groupWikiLink,
   isDesignSkill,
   isMembraneSkill,
+  membraneSourceLayout,
+  MEMBRANE_SOURCE_IDS,
+  partitionSkillSources,
   skillCardPath,
   skillGroupNotePath
 } from "./core/skill-catalog.mjs";
 import {
+  mergeSkillCards,
   renderSkillCard,
   skillCardPublic,
   skillCardUnchanged,
@@ -53,12 +59,10 @@ import {
   taskLooksLandingConversion
 } from "./core/skill-recommendation.mjs";
 import { listSearchPresets } from "./core/search-runtime.mjs";
-import { createSearchIndexRuntime } from "./core/search-index.mjs";
-import { createEmbeddingRuntime } from "./core/embedding-workers.mjs";
+import { createSearchIndexRuntime, vaultIndexPath } from "./core/search-index.mjs";
 import { createDenseRuntime } from "./core/dense-runtime.mjs";
 import { createOnnxDenseRuntime, defaultOnnxModelDir } from "./core/dense-onnx.mjs";
 import { readDenseManifest } from "./core/dense-manifest.mjs";
-import { EMBEDDING_MODEL_REQUIREMENTS } from "./core/embedding-health.mjs";
 import { isDirectExecution } from "./core/direct-execution.mjs";
 import {
   isPathInside,
@@ -86,14 +90,21 @@ import {
 } from "./core/project-markdown.mjs";
 import { loadImportGraph, renderImportGraphMarkdown } from "./core/import-graph.mjs";
 import { configureRuntimeStateRoot, resolveProjectIdentity } from "./core/project-identity.mjs";
+import { resolvePythonCommand } from "./core/python-command.mjs";
+import { optionalPythonFailure, UI_UX_PYTHON_TOOLS } from "./core/python-failure.mjs";
+import { prepareRuntimeHome } from "./core/runtime-home-migration.mjs";
+import { currentInstallLayout } from "./core/install-layout.mjs";
+import { prepareUserVault } from "./core/seed-sync.mjs";
 import { resolveRuntimeAssets } from "./core/runtime-assets.mjs";
-import { resolveRuntimeHome } from "./core/runtime-home.mjs";
+import { resolveUserHome } from "./core/runtime-home.mjs";
 import {
   compileContextPack,
   contextPackFreshness
 } from "./core/context-compiler.mjs";
 import { loadContextExtras } from "./core/context-extras.mjs";
 import { routeSkills } from "./core/skill-router.mjs";
+import { createSkillRegistryReader, keepSkillRegistryDate, withCurrentSkillRegistry } from "./core/skill-registry-freshness.mjs";
+import { writeSkillSubgroupNotes } from "./core/skill-group-notes.mjs";
 import { prioritizeKnowledgeResults } from "./core/knowledge-router.mjs";
 import {
   hardNegativeRulesFromCases,
@@ -125,6 +136,7 @@ import { captureProjectState } from "./core/evidence.mjs";
 import { filterToolsByProfiles, profilesFromEnvironment } from "./core/tool-profiles.mjs";
 import { TaskStore } from "./core/task-lifecycle.mjs";
 import { UsageLedger, usageHintsFromArgs } from "./core/usage-ledger.mjs";
+import { answerMeasures, skillGroupsView, skillRow, wantsDetails } from "./core/response-budget.mjs";
 import { SessionStore } from "./core/session-memory.mjs";
 import { InstinctStore } from "./core/instincts.mjs";
 import { SkillOutcomeStore } from "./core/skill-outcomes.mjs";
@@ -165,6 +177,7 @@ import {
   SKILL_IMPORT_INSTRUCTION_POLICY,
   SKILL_IMPORT_QUALITY_FLOOR,
   SKILL_IMPORT_TRUST_LEVEL,
+  importedLicenseId,
   parseSkillFrontmatter,
   planSkillImport,
   readSkillImportCandidates,
@@ -183,46 +196,24 @@ const packageVersion = (() => {
   }
 })();
 
-/**
- * Resolve the vault root the server reads content from.
- *
- * Order: an explicit `AI_DEV_VAULT_ROOT`, then the sibling Obsidian vault three
- * levels up (the normal in-vault layout), then the `docker/public-seed` tree
- * bundled in the published repository. The seed fallback lets a standalone
- * checkout — and the test suite running against it — work without a full vault.
- *
- * @returns {string} absolute path to the resolved vault root
- */
-function resolveVaultRoot() {
-  if (process.env.AI_DEV_VAULT_ROOT) {
-    return path.resolve(process.env.AI_DEV_VAULT_ROOT);
-  }
-  const siblingVault = path.resolve(path.join(serverDir, "..", "..", ".."));
-  const looksLikeVault = existsSync(path.join(siblingVault, "03-skills-catalog"))
-    || existsSync(path.join(siblingVault, "01-system"));
-  if (looksLikeVault) {
-    return siblingVault;
-  }
-  const bundledSeed = path.resolve(path.join(serverDir, "..", "..", "docker", "public-seed"));
-  if (existsSync(bundledSeed)) {
-    return bundledSeed;
-  }
-  return siblingVault;
-}
-
-const vaultRoot = resolveVaultRoot();
+// Where this install keeps its content: AI_DEV_VAULT_ROOT, the Obsidian vault
+// around the server, a clone's bundled seed, or — for a package, whose own
+// folder is read-only — the user's vault, ~/.ai-dev/vault, brought up to the
+// seed the package ships before anything reads it (`core/install-layout.mjs`).
+const installLayout = currentInstallLayout();
+const vaultRoot = installLayout.contentRoot;
 
 // Home for regenerable runtime data (task state, search cache, models, QA
-// artifacts). Agent-neutral: defaults to ~/.ai-dev, overridable per directory
-// with the AI_DEV_* env vars, and falls back to a pre-existing ~/.codex/<...>
-// layout so installs migrated from the Codex-only runtime keep their history.
-const userHome = resolveRuntimeHome(vaultRoot);
-configureRuntimeStateRoot(path.join(userHome, ".ai-dev"));
-function aiDevRuntimePath(envVar, segments, legacySegments = segments) {
+// artifacts): the layout's, as the hooks have it, overridable per
+// directory with the AI_DEV_* env vars. What 2.x left in AI_DEV_HOME/.ai-dev
+// or in ~/.codex moves here first; ~/.codex is not read any more.
+await prepareRuntimeHome();
+const seedSync = await prepareUserVault(installLayout, { version: packageVersion });
+const userHome = resolveUserHome(vaultRoot);
+const runtimeStateRoot = configureRuntimeStateRoot(installLayout.runtimeRoot);
+function aiDevRuntimePath(envVar, segments) {
   if (process.env[envVar]) return path.resolve(process.env[envVar]);
-  const next = path.join(userHome, ".ai-dev", ...segments);
-  const legacy = path.join(userHome, ".codex", ...legacySegments);
-  return !existsSync(next) && existsSync(legacy) ? legacy : next;
+  return path.join(runtimeStateRoot, ...segments);
 }
 
 const skillIndexPath = path.join(
@@ -261,16 +252,8 @@ const runtimeAssets = resolveRuntimeAssets({
   vaultRoot,
   repositoryRoot: path.resolve(serverDir, "..", "..")
 });
-const searchSourceDir = runtimeAssets.searchIndexDir;
-const searchIndexDir = path.resolve(
-  aiDevRuntimePath(
-    "AI_DEV_SEARCH_INDEX_DIR",
-    ["cache", "search-index"],
-    ["cache", "ai-dev-system", "search-index"]
-  )
-);
-const searchIndexPath = path.join(searchIndexDir, "ai-dev-search.sqlite");
-const searchCliPath = path.join(searchSourceDir, "search_cli.py");
+const searchIndexDir = path.resolve(aiDevRuntimePath("AI_DEV_SEARCH_INDEX_DIR", ["cache", "search-index"]));
+const searchIndexPath = vaultIndexPath({ dir: searchIndexDir, vaultRoot }).path;
 const searchEvalCasesPath = path.join(runtimeAssets.searchEvalDir, "search_eval_cases.json");
 // The routing benchmark's golden cases. `skillRoutingEvalRelativePath` above is
 // what a report prints; this is where the file actually is, which in a plain
@@ -278,7 +261,6 @@ const searchEvalCasesPath = path.join(runtimeAssets.searchEvalDir, "search_eval_
 // compares the report against this, so editing the cases asks for a rerun
 // instead of being invisible.
 const skillRoutingEvalCasesPath = path.join(runtimeAssets.searchEvalDir, "skill_routing_eval_cases.json");
-const embeddingsDir = runtimeAssets.embeddingsDir;
 const frontendQaRunnerPath = path.join(runtimeAssets.frontendQaDir, "frontend_qa_runner.mjs");
 const frontendQaPackagePath = path.join(runtimeAssets.frontendQaDir, "package.json");
 const uiUxProMaxRoot = path.join(
@@ -299,25 +281,16 @@ const archifyArtifactsRoot = path.resolve(
 const archifyReceiptsRoot = path.resolve(
   aiDevRuntimePath("AI_DEV_ARCHIFY_RECEIPTS_ROOT", ["state", "archify-receipts"])
 );
-const taskStateRoot = path.resolve(
-  aiDevRuntimePath("AI_DEV_STATE_ROOT", ["state"], ["state", "ai-dev-system"])
-);
+const taskStateRoot = path.resolve(aiDevRuntimePath("AI_DEV_STATE_ROOT", ["state"]));
 const taskStore = new TaskStore({ stateRoot: taskStateRoot });
 const usageLedger = new UsageLedger({ stateRoot: taskStateRoot });
 const sessionStore = new SessionStore({ stateRoot: taskStateRoot });
 const instinctStore = new InstinctStore({ stateRoot: taskStateRoot });
 const skillOutcomeStore = new SkillOutcomeStore({ stateRoot: taskStateRoot });
 const pilotStore = new PilotStore({ stateRoot: taskStateRoot });
-const bgeM3EmbedCliPath = path.join(embeddingsDir, "bge_m3_embed.py");
-const bgeM3WorkerCliPath = path.join(embeddingsDir, "bge_m3_worker.py");
-const defaultBgeM3ModelDir = path.resolve(
-  aiDevRuntimePath("BGE_M3_MODEL_DIR", ["models", "bge-m3"])
-);
-// The ONNX export lives beside the legacy weights, not among them: the two hold
-// different files for the same model (docs/DEFECTS.md, Д-62).
-const defaultBgeM3OnnxDir = path.resolve(
-  aiDevRuntimePath("BGE_M3_ONNX_DIR", ["models", "bge-m3-onnx"])
-);
+// The ONNX export — in the image a host's folder mounted at /models first, as the CLI finds it. 2.x kept
+// the Python backend's torch weights beside it in models/bge-m3; that folder is only looked at to say it can go.
+const defaultBgeM3OnnxDir = defaultOnnxModelDir({ aiDevHome: runtimeStateRoot });
 const denseManifest = readDenseManifest();
 let searchHardNegativeCache = null;
 
@@ -328,20 +301,8 @@ let searchHardNegativeCache = null;
  * surface, the system extension's health checks read them, and writers all over
  * this module call `markSearchIndexDirty` so the next query rebuilds the index.
  * Both are created here because only this module knows where the vault, the
- * cache directory and the Python runtimes are.
+ * cache directory and the model are.
  */
-const embeddingRuntime = createEmbeddingRuntime({
-  embedCliPath: bgeM3EmbedCliPath,
-  workerCliPath: bgeM3WorkerCliPath,
-  defaultModelDir: defaultBgeM3ModelDir,
-  searchIndexDir,
-  searchIndexPath,
-  vaultRoot,
-  pythonCommand: () => embeddingPythonCommand(),
-  pathExists: (target) => pathExists(target),
-  fileStatus: (target) => fileStatus(target),
-  execFile: (command, args, options) => execFile(command, args, options)
-});
 const onnxDenseRuntime = createOnnxDenseRuntime({
   modelDir: defaultBgeM3OnnxDir,
   manifest: denseManifest,
@@ -351,34 +312,27 @@ const onnxDenseRuntime = createOnnxDenseRuntime({
   )
 });
 /**
- * Which dense backend runs. Asked here once so `embedding_status`, the health
- * check and a rebuild cannot each answer differently (docs/DEFECTS.md, Д-62).
+ * Whether dense search runs, asked here once so `embedding_status`, the health
+ * check, a rebuild and every embedding cannot each answer differently.
  */
 const denseRuntime = createDenseRuntime({
   manifest: denseManifest,
   onnxModelDir: defaultBgeM3OnnxDir,
   onnxRuntime: onnxDenseRuntime,
-  pythonRuntime: embeddingRuntime,
-  pythonReady: async () => {
-    const status = await embeddingRuntime.status();
-    return EMBEDDING_MODEL_REQUIREMENTS.every((key) => status.availability?.[key]?.exists);
-  },
+  stampDir: path.join(runtimeStateRoot, "cache", "dense-model"),
+  legacyModelDir: process.env.BGE_M3_MODEL_DIR || path.join(runtimeStateRoot, "models", "bge-m3"),
   env: process.env
 });
 const searchRuntime = createSearchIndexRuntime({
   vaultRoot,
-  searchCliPath,
   searchIndexDir,
   searchIndexPath,
-  defaultModelDir: defaultBgeM3ModelDir,
-  pythonCommand: () => pythonCommand(),
-  embeddingPythonCommand: () => embeddingPythonCommand(),
-  pathExists: (target) => pathExists(target),
-  execFile: (command, args, options) => execFile(command, args, options),
+  defaultModelDir: defaultBgeM3OnnxDir,
   embedQuery: (payload, options) => denseRuntime.embed(payload, options),
   denseIndexBackend: { describe: () => denseRuntime.describe() },
   hardNegativeRules: () => activeSearchHardNegativeRules(),
   readSkillIndex: () => readSkillIndex(),
+  refreshSkillRegistry: () => skillRegistry.ensureFresh(),
   ranking: {
     repairSearchMojibake,
     prioritizeKnowledgeResults,
@@ -406,7 +360,7 @@ function textContent(value) {
     content: [
       {
         type: "text",
-        text: typeof value === "string" ? value : JSON.stringify(value, null, 2)
+        text: typeof value === "string" ? value : JSON.stringify(value)
       }
     ]
   };
@@ -461,10 +415,9 @@ async function readText(relativePath) {
   return fs.readFile(safePath(relativePath), "utf8");
 }
 
-async function readSkillIndex() {
-  const raw = await fs.readFile(skillIndexPath, "utf8");
-  return JSON.parse(raw.replace(/^\uFEFF/, ""));
-}
+// Rebuilt first when its skills changed on disk.
+const skillRegistry = createSkillRegistryReader({ registryPath: skillIndexPath, catalogRoot: skillCatalogRoot, rebuild: () => rebuildIndex(), onError: (error) => console.error(`[ai-dev] skill registry: ${error.message}`) });
+const readSkillIndex = () => skillRegistry.read();
 
 async function pathExists(target) {
   try {
@@ -546,7 +499,7 @@ async function listSkillFilesInSkillsDir(skillsDir) {
   const entries = await fs.readdir(skillsDir, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
     const skillFile = path.join(skillsDir, entry.name, "SKILL.md");
     if (await pathExists(skillFile)) {
       files.push({ folderName: entry.name, filePath: skillFile });
@@ -599,15 +552,14 @@ async function collectCustomSkills() {
 }
 
 async function collectMembraneSkills() {
-  const membraneRoot = path.join(sourcesRoot, "membrane", "application-skills");
-  const skillsDir = path.join(membraneRoot, "skills");
-  const files = await listSkillFilesInSkillsDir(skillsDir);
+  const { id: membraneSource, root: membraneRoot } = membraneSourceLayout(sourcesRoot);
+  const files = await listSkillFilesInSkillsDir(path.join(membraneRoot, "skills"));
   const commit = await getGitCommit(membraneRoot);
   const repository = await getGitRemote(membraneRoot) || "https://github.com/membranedev/application-skills";
   return Promise.all(files.map(({ folderName, filePath }) => skillItemFromFile({
     filePath,
     folderName,
-    source: "membrane/application-skills",
+    source: membraneSource,
     type: "app-integration",
     categories: [],
     requires: ["network access", "Membrane account", "app connection"],
@@ -659,7 +611,7 @@ async function collectExternalSkills() {
   if (!(await pathExists(externalRoot))) return [];
 
   const repos = (await fs.readdir(externalRoot, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory())
+    .filter((entry) => entry.isDirectory() && !MEMBRANE_SOURCE_IDS.includes(`external/${entry.name}`))
     .sort((a, b) => a.name.localeCompare(b.name));
   const result = [];
 
@@ -769,33 +721,39 @@ function markSearchIndexDirty(reason = "source changed") {
 
 async function writeKnowledgeNote({ path: notePath, content, overwrite = false }) {
   const target = safeKnowledgeNotePath(notePath);
-  const exists = await pathExists(target);
-  if (exists && !overwrite) {
-    throw new Error(`Note already exists: ${toVaultRelative(target)}. Set overwrite=true to replace it.`);
-  }
-  await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
-  markSearchIndexDirty(`knowledge note written: ${toVaultRelative(target)}`);
-  return {
-    action: exists ? "overwritten" : "created",
-    path: toVaultRelative(target),
-    bytes: Buffer.byteLength(content, "utf8")
-  };
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (exists && !overwrite) {
+      throw new Error(`Note already exists: ${toVaultRelative(target)}. Set overwrite=true to replace it.`);
+    }
+    await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
+    markSearchIndexDirty(`knowledge note written: ${toVaultRelative(target)}`);
+    return {
+      action: exists ? "overwritten" : "created",
+      path: toVaultRelative(target),
+      bytes: Buffer.byteLength(content, "utf8")
+    };
+  });
 }
 
 async function appendKnowledgeNote({ path: notePath, content, heading }) {
   const target = safeKnowledgeNotePath(notePath);
-  const exists = await pathExists(target);
+  // Determine the header and action under the same lock as the append.
+  let exists;
   const parts = [];
-  if (!exists) {
-    parts.push(`# ${path.basename(notePath, ".md")}\n`);
-  }
-  if (heading) {
-    parts.push(`\n## ${heading}\n\n`);
-  } else if (exists) {
-    parts.push("\n");
-  }
-  parts.push(content.endsWith("\n") ? content : `${content}\n`);
-  await atomicAppendFile(target, parts.join(""), "utf8");
+  await atomicAppendFile(target, async () => {
+    exists = await pathExists(target);
+    if (!exists) {
+      parts.push(`# ${path.basename(notePath, ".md")}\n`);
+    }
+    if (heading) {
+      parts.push(`\n## ${heading}\n\n`);
+    } else if (exists) {
+      parts.push("\n");
+    }
+    parts.push(content.endsWith("\n") ? content : `${content}\n`);
+    return parts.join("");
+  });
   markSearchIndexDirty(`knowledge note appended: ${toVaultRelative(target)}`);
   return {
     action: exists ? "appended" : "created",
@@ -1245,16 +1203,7 @@ async function writeSkillTaxonomyArtifacts(items) {
     await writeText(skillGroupNotePath(group.id), renderSkillGroupNote(group, members, graphGroup));
   }
 
-  for (const group of groups) {
-    for (const subgroup of group.subgroups) {
-      const members = items.filter((item) => item.primary_group === group.id && (item.subgroups || []).includes(subgroup.id));
-      if (!members.length) continue;
-      await writeText(
-        `${skillGroupsRelativeDir}/${group.id}/${subgroup.id}.md`,
-        renderSkillSubgroupNote(group, subgroup, members)
-      );
-    }
-  }
+  await writeSkillSubgroupNotes({ groupsRoot: safePath(skillGroupsRelativeDir), groups, items, render: renderSkillSubgroupNote, writeText: (relative, text) => writeText(`${skillGroupsRelativeDir}/${relative}`, text) });
   const visualGraph = await writeSkillGraphArtifacts(graphPlan, groups);
   return { schema_version: SKILL_TAXONOMY_SCHEMA_VERSION, total: items.length, groups, visual_graph: visualGraph };
 }
@@ -1271,7 +1220,8 @@ async function readSkillCardsIndex({ syncIfMissing = false } = {}) {
   return Array.isArray(parsed) ? parsed : (parsed.cards || []);
 }
 
-async function syncSkillCards({
+const syncSkillCards = (args) => withCurrentSkillRegistry(skillRegistry, registryDir, () => syncSkillCardsHeld(args));
+async function syncSkillCardsHeld({
   sources = [],
   source = "",
   names = [],
@@ -1284,12 +1234,12 @@ async function syncSkillCards({
   const selectedNames = new Set([...searchEvalList(names), ...searchEvalList(name)].map((value) => value.toLowerCase()));
   const safeMax = Math.max(1, Math.min(Number(max_cards) || 200, include_membrane ? 5000 : 500));
 
-  const selected = items
+  const candidates = items
     .filter((item) => include_membrane || !isMembraneSkill(item))
     .filter((item) => !selectedSources.size || selectedSources.has(String(item.source || "").toLowerCase()))
     .filter((item) => !selectedNames.size || selectedNames.has(String(item.name || "").toLowerCase()))
-    .sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name))
-    .slice(0, safeMax);
+    .sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+  const selected = candidates.slice(0, safeMax);
 
   const cards = [];
   for (const item of selected) {
@@ -1332,8 +1282,10 @@ async function syncSkillCards({
     });
   }
 
-  await writeJson(skillCardsIndexRelativePath, cards);
-  await writeText(skillCardsCatalogRelativePath, skillCardsMarkdownIndex(cards));
+  const partial = selected.length < items.length;
+  const catalog = partial ? mergeSkillCards(items, await readSkillCardsIndex(), cards) : cards;
+  await writeJson(skillCardsIndexRelativePath, catalog);
+  await writeText(skillCardsCatalogRelativePath, skillCardsMarkdownIndex(catalog));
   markSearchIndexDirty("skill cards synced");
 
   return {
@@ -1415,18 +1367,14 @@ async function readSkillOverlayDocument({ create = true } = {}) {
   return document;
 }
 
-async function rebuildSkillTaxonomy({ sync_cards = true } = {}) {
+const rebuildSkillTaxonomy = (args) => withCurrentSkillRegistry(skillRegistry, registryDir, () => rebuildSkillTaxonomyHeld(args)); // its folders are rebuild_index's
+async function rebuildSkillTaxonomyHeld({ sync_cards = true } = {}) {
   const current = await readSkillIndex();
   const overlays = await readSkillOverlayDocument();
   const items = applySkillOverlays(current.map(classifySkill), overlays);
-  const bySource = {
-    custom: items.filter((item) => item.source === "custom"),
-    design: items.filter((item) => String(item.source || "").startsWith("design/")),
-    membrane: items.filter(isMembraneSkill),
-    external: items.filter((item) => String(item.source || "").startsWith("external/"))
-  };
+  const bySource = partitionSkillSources(items);
 
-  await writeJson("03-skills-catalog/registries/skills.index.json", items);
+  await keepSkillRegistryDate(skillIndexPath, () => writeJson("03-skills-catalog/registries/skills.index.json", items));
   await writeJson("03-skills-catalog/registries/custom.skills.index.json", bySource.custom);
   await writeJson("03-skills-catalog/registries/design.skills.index.json", bySource.design);
   await writeJson("03-skills-catalog/registries/membrane.skills.index.json", bySource.membrane);
@@ -1459,7 +1407,9 @@ async function rebuildSkillTaxonomy({ sync_cards = true } = {}) {
   };
 }
 
-async function syncSkillOverlays({ rebuild_registry = false } = {}) {
+// Read, modify and publish under the same cross-process lock as rebuild_index.
+const syncSkillOverlays = (args) => withCurrentSkillRegistry(skillRegistry, registryDir, () => syncSkillOverlaysHeld(args));
+async function syncSkillOverlaysHeld({ rebuild_registry = false } = {}) {
   const defaults = createSkillOverlayDocument();
   const existing = await readSkillOverlayDocument({ create: false });
   const document = {
@@ -1474,10 +1424,9 @@ async function syncSkillOverlays({ rebuild_registry = false } = {}) {
     skills: existing?.skills || {}
   };
   const current = await readSkillIndex();
-  const errors = validateSkillOverlayDocument(document, {
-    knownGroups: SKILL_GROUPS.map((item) => item.id),
-    knownSkills: current.map((item) => skillOverlayKey(item.source, item.name))
-  });
+  // Keep orphan metadata when a source disappears. The summary and quality
+  // report identify it, but it must not block unrelated edits or sync.
+  const errors = validateSkillOverlayDocument(document, { knownGroups: SKILL_GROUPS.map((item) => item.id) });
   if (errors.length) {
     return {
       action: "rejected",
@@ -1515,7 +1464,8 @@ async function listSkillOverlays({ source = "", name = "" } = {}) {
   };
 }
 
-async function upsertSkillOverlayRecord({
+const upsertSkillOverlayRecord = (args) => withCurrentSkillRegistry(skillRegistry, registryDir, () => upsertSkillOverlayRecordHeld(args));
+async function upsertSkillOverlayRecordHeld({
   source,
   name,
   overlay,
@@ -1534,10 +1484,9 @@ async function upsertSkillOverlayRecord({
     overlay,
     reviewer
   });
-  const errors = validateSkillOverlayDocument(document, {
-    knownGroups: SKILL_GROUPS.map((item) => item.id),
-    knownSkills: current.map((item) => skillOverlayKey(item.source, item.name))
-  });
+  // The target was checked against the live registry above. Other entries
+  // may refer to a skill from a previously installed source.
+  const errors = validateSkillOverlayDocument(document, { knownGroups: SKILL_GROUPS.map((item) => item.id) });
   if (errors.length) return { action: "rejected", errors };
   await writeJson(skillOverlaysRelativePath, document);
   const rebuild = rebuild_registry ? await rebuildIndex() : null;
@@ -1560,8 +1509,8 @@ async function buildRuntimeDistributionManifest() {
   });
   const validation = validateRuntimeProfile(profile);
   const flavor = runtimeFlavor({ platform: process.platform, env: process.env });
-  const expectations = distributionExpectations(flavor);
-  const plan = distributionFilePlan(flavor, { serverRoot, vaultRoot });
+  const expectations = distributionExpectations(flavor, { packaged: installLayout.kind === "package" });
+  const plan = distributionFilePlan(flavor, { serverRoot, vaultRoot, packaged: installLayout.kind === "package" });
   const fileStatus = Object.fromEntries(await Promise.all(Object.entries(plan).map(async ([key, entry]) => [
     key,
     entry.applicable === false ? entry : { ...entry, exists: await pathExists(entry.path) }
@@ -1830,31 +1779,6 @@ function truncateOutput(value, max = 6000) {
   return `${text.slice(0, max)}\n...[truncated ${text.length - max} chars]`;
 }
 
-function pythonCommand() {
-  if (process.env.AI_DEV_PYTHON) return process.env.AI_DEV_PYTHON;
-  const dependenciesRoot = path.resolve(path.dirname(process.execPath), "..", "..");
-  const bundled = process.platform === "win32"
-    ? path.join(dependenciesRoot, "python", "python.exe")
-    : path.join(dependenciesRoot, "python", "bin", "python");
-  if (existsSync(bundled)) return bundled;
-  // `python3` off Windows, because `python` is not a command there any more:
-  // macOS dropped it with the Python 2 removal, and a fresh install ends at
-  // `spawn python ENOENT` while building the search index — `npm run setup`
-  // reports a failed step and `npm run doctor` says `fail`, on a machine where
-  // nothing is wrong (docs/DEFECTS.md, Д-72). Windows keeps `python`: its
-  // installer and the Store alias both provide that name and not `python3`.
-  // `scripts/install-local-mcp-clients.mjs` already chose `python3` for the
-  // same fallback; this is the other half of that decision.
-  return process.platform === "win32" ? "python" : "python3";
-}
-
-function embeddingPythonCommand() {
-  if (process.env.BGE_M3_PYTHON) return process.env.BGE_M3_PYTHON;
-  if (process.env.AI_DEV_EMBEDDINGS_PYTHON) return process.env.AI_DEV_EMBEDDINGS_PYTHON;
-  return process.platform === "win32"
-    ? path.join(embeddingsDir, ".venv", "Scripts", "python.exe")
-    : path.join(embeddingsDir, ".venv", "bin", "python");
-}
 
 async function runUiUxProMax(args, { json = false } = {}) {
   if (!(await pathExists(uiUxProMaxSearchPath))) {
@@ -1865,11 +1789,9 @@ async function runUiUxProMax(args, { json = false } = {}) {
     allowAbsolute: false,
     allowRoot: false
   });
-  const output = await execFile(
-    pythonCommand(),
-    [scriptPath, ...args],
-    { cwd: uiUxProMaxRoot, timeoutMs: 120000 }
-  );
+  const python = resolvePythonCommand();
+  const output = await execFile(python, [scriptPath, ...args], { cwd: uiUxProMaxRoot, timeoutMs: 120000 })
+    .catch((failure) => { throw optionalPythonFailure(failure, { tool: UI_UX_PYTHON_TOOLS, interpreter: python }); });
   if (!json) return output.stdout.trim();
   try {
     return JSON.parse(stripBom(output.stdout));
@@ -1955,8 +1877,7 @@ async function frontendQaEnvironmentStatus() {
   //
   // Which of the two ERR_MODULE_NOT_FOUND shapes it is decides what the health
   // check says, so the reason is read out of the whole output rather than taken
-  // from its first line, which is the frame Node threw from and never the cause
-  // (docs/DEFECTS.md, Д-56).
+  // from its first line, which is the frame Node threw from and never the cause.
   let output;
   try {
     output = await runFrontendQaStatus();
@@ -2018,10 +1939,23 @@ async function importSkillRepo({
     throw new Error("Import target escapes vault root.");
   }
 
-  await fs.mkdir(targetParent, { recursive: true });
   const exists = await pathExists(target);
   if (exists && !update_if_exists && !(select_skills && dry_run)) {
     throw new Error(`Repository already exists at ${toVaultRelative(target)}. Set update_if_exists=true to pull updates.`);
+  }
+
+  // A non-selective dry run can only report the operation and its destination:
+  // cloning or pulling would make it an apply. Keep it a true no-op, including
+  // the source folder and generated registry/index.
+  if (dry_run && !select_skills) {
+    return {
+      action: "planned",
+      operation: exists ? "update" : "clone",
+      repository_url,
+      source_group,
+      name: repoName,
+      path: toVaultRelative(target)
+    };
   }
 
   if (select_skills) {
@@ -2036,6 +1970,7 @@ async function importSkillRepo({
     });
   }
 
+  await fs.mkdir(targetParent, { recursive: true });
   if (exists) {
     await execFile("git", ["-C", target, "pull", "--ff-only"], { timeoutMs: 120000 });
   } else {
@@ -2105,12 +2040,17 @@ async function importSelectedSkills({
     const staged = await stageSelectedSkills(plan.selected, path.join(target, "skills"));
     // The upstream licence travels with the copied skills; nothing else from the
     // clone does.
-    await fs.copyFile(path.join(clone, "LICENSE"), path.join(target, "LICENSE")).catch(() => {});
+    const licensePath = path.join(clone, "LICENSE");
+    const licenseStat = await fs.lstat(licensePath).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    const license = licenseStat?.isFile() ? await fs.readFile(licensePath) : null;
+    if (license) await atomicWriteFile(path.join(target, "LICENSE"), license);
     await atomicWriteJson(path.join(target, "upstream.json"), {
       schema_version: 1,
       repository: repository_url,
       commit,
-      license: "MIT",
+      license: importedLicenseId(license),
       imported_at: new Date().toISOString().slice(0, 10),
       trust: SKILL_IMPORT_TRUST_LEVEL,
       instruction_policy: SKILL_IMPORT_INSTRUCTION_POLICY,
@@ -2160,7 +2100,7 @@ async function resolveTaskProjectRoot(projectPath) {
 function assertNotProtectedProjectRoot(projectRoot, {
   homeDirectory = os.homedir(),
   runtimeHome = userHome,
-  runtimeStateDirectory = path.join(userHome, ".ai-dev"),
+  runtimeStateDirectory = runtimeStateRoot,
   stateDirectory = taskStateRoot,
   knowledgeVault = vaultRoot
 } = {}) {
@@ -2429,7 +2369,7 @@ ${autoCommandsMarkdown()}
 async function buildProjectMapMd(detected) {
   const tree = await projectTree(detected.project_path);
   // The graph is re-read only when the source files moved; the fingerprint
-  // costs a directory walk, the parse costs the whole tree (PLAN.md 3.8).
+  // costs a directory walk, the parse costs the whole tree.
   const importGraph = await loadImportGraph(detected.project_path).catch(() => null);
   return `# Project Map
 
@@ -2646,14 +2586,16 @@ Project: ${detected.project_name}
 
 async function writeProjectFile(projectRoot, relativePath, content, overwrite) {
   const target = safeProjectFile(projectRoot, relativePath);
-  const exists = await pathExists(target);
-  if (exists && !overwrite) {
-    return { action: "skipped", path: relativePath, reason: "already exists" };
-  }
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (exists && !overwrite) {
+      return { action: "skipped", path: relativePath, reason: "already exists" };
+    }
 
-  await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
-  markSearchIndexDirty(`project file written: ${target}`);
-  return { action: exists ? "overwritten" : "created", path: relativePath };
+    await atomicWriteFile(target, content.endsWith("\n") ? content : `${content}\n`, "utf8");
+    markSearchIndexDirty(`project file written: ${target}`);
+    return { action: exists ? "overwritten" : "created", path: relativePath };
+  });
 }
 
 function sha256(value) {
@@ -2952,6 +2894,7 @@ async function referenceFactoryStatus({ project_path }) {
     };
   }
   const factory = state.reference_factory || null;
+  const coverageBlockers = referenceFactoryCoverageErrors(state);
   let nextStep = "Run plan_frontend_references with stage=concepts.";
   if (factory?.concepts?.status === "planned") {
     nextStep = "Generate, inspect, and register every concept artifact.";
@@ -2961,9 +2904,9 @@ async function referenceFactoryStatus({ project_path }) {
     nextStep = "Approve the direction recommended by Concept Jury.";
   } else if (factory?.coverage?.status === "planned") {
     nextStep = "Generate, inspect, and register every approved-direction baseline.";
-  } else if (state.approvals?.direction && factory?.coverage?.status !== "registered") {
+  } else if (coverageBlockers.length) {
     nextStep = "Run plan_frontend_references with stage=coverage.";
-  } else if (factory?.coverage?.status === "registered" && !state.approvals?.design_system) {
+  } else if (state.approvals?.direction && !state.approvals?.design_system) {
     nextStep = "Complete and approve the project design system.";
   } else if (state.approvals?.design_system) {
     nextStep = "Implementation may proceed while frontend_product_gate remains green.";
@@ -2977,7 +2920,7 @@ async function referenceFactoryStatus({ project_path }) {
     concept_jury: state.concept_jury || null,
     approved_direction: state.approvals?.direction || null,
     design_system_approved: Boolean(state.approvals?.design_system),
-    coverage_blockers: referenceFactoryCoverageErrors(state),
+    coverage_blockers: coverageBlockers,
     next_step: nextStep
   };
 }
@@ -3059,9 +3002,9 @@ async function frontendProductBuilder({
   const state = await readFrontendProductState(projectRoot, { required: false });
   const selectedMode = mode || state?.mode || (
     taskLooksLandingConversion(task) ? "landing"
-      : taskLooksBetaFrontend(task) ? "maintenance"
-        : /redesign|upgrade.*ui/i.test(task) ? "redesign"
-          : "new"
+      : /redesign|upgrade.*ui|редизайн/iu.test(task) ? "redesign"
+        : /\bnew\s+(?:dashboard|admin panel)\b|нов(?:ый|ую|ая)\s+(?:дашборд|панель)/iu.test(task) ? "new"
+          : taskLooksBetaFrontend(task) ? "maintenance" : "new"
   );
   let gate = null;
   if (state) {
@@ -3414,7 +3357,7 @@ async function prepareProject({
 
   let search_index = null;
   if (rebuild_search) {
-    search_index = await searchRuntime.rebuild({ include_external_project_files: true });
+    search_index = await searchRuntime.rebuildIfSupported({ include_external_project_files: true });
   }
 
   return {
@@ -3726,38 +3669,40 @@ async function registerProject({
   const relativePath = existingIdentityCard?.card_path
     || projectCardRelativePath(detected.project_name);
   const target = safeKnowledgeNotePath(relativePath);
-  const exists = await pathExists(target);
-  if (exists && !overwrite) {
-    if (update_index) await updateProjectsIndex();
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (exists && !overwrite) {
+      if (update_index) await updateProjectsIndex();
+      return {
+        action: "skipped",
+        reason: "project card already exists",
+        project_id: identity.project_id,
+        project_name: detected.project_name,
+        project_path: detected.project_path,
+        card_path: relativePath
+      };
+    }
+
+    const existingText = exists ? stripBom(await fs.readFile(target, "utf8")) : "";
+    await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
+      description,
+      status,
+      notes,
+      existing_text: existingText,
+      project_identity: identity
+    }), "utf8");
+    markSearchIndexDirty(`project card written: ${relativePath}`);
+    const index = update_index ? await updateProjectsIndex() : null;
     return {
-      action: "skipped",
-      reason: "project card already exists",
+      action: exists ? "overwritten" : "created",
       project_id: identity.project_id,
       project_name: detected.project_name,
       project_path: detected.project_path,
-      card_path: relativePath
+      card_path: relativePath,
+      detected_stack: detected.stack,
+      index
     };
-  }
-
-  const existingText = exists ? stripBom(await fs.readFile(target, "utf8")) : "";
-  await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
-    description,
-    status,
-    notes,
-    existing_text: existingText,
-    project_identity: identity
-  }), "utf8");
-  markSearchIndexDirty(`project card written: ${relativePath}`);
-  const index = update_index ? await updateProjectsIndex() : null;
-  return {
-    action: exists ? "overwritten" : "created",
-    project_id: identity.project_id,
-    project_name: detected.project_name,
-    project_path: detected.project_path,
-    card_path: relativePath,
-    detected_stack: detected.stack,
-    index
-  };
+  });
 }
 
 async function syncProjectCard({
@@ -3772,7 +3717,6 @@ async function syncProjectCard({
   let projectRoot = "";
   let identity = null;
   let existingCard = null;
-  let existingText = "";
 
   if (project_path) {
     identity = await resolveProjectIdentity(project_path);
@@ -3784,7 +3728,6 @@ async function syncProjectCard({
     }
   } else if (name) {
     existingCard = await findProjectCard(name);
-    existingText = stripBom(await fs.readFile(existingCard.absolute_path, "utf8"));
     if (!existingCard.project_path) {
       throw new Error(`Project card has no project_path: ${existingCard.card_path}`);
     }
@@ -3797,43 +3740,43 @@ async function syncProjectCard({
   const detected = await detectProject(projectRoot, project_name || existingCard?.name || "");
   const relativePath = existingCard?.card_path || projectCardRelativePath(detected.project_name);
   const target = safeKnowledgeNotePath(relativePath);
-  const exists = await pathExists(target);
-  if (!exists && !create_if_missing) {
+  return withExclusiveFile(target, async () => {
+    const exists = await pathExists(target);
+    if (!exists && !create_if_missing) {
+      return {
+        action: "skipped",
+        reason: "project card does not exist",
+        project_name: detected.project_name,
+        project_path: detected.project_path,
+        card_path: relativePath
+      };
+    }
+
+    const existingText = exists ? stripBom(await fs.readFile(target, "utf8")) : "";
+    const fields = parseSimpleFrontmatterFields(existingText);
+    const nextDescription = description || fields.description || existingCard?.description || "";
+    const nextStatus = status || fields.status || existingCard?.status || "active";
+
+    await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
+      description: nextDescription,
+      status: nextStatus,
+      existing_text: existingText,
+      project_identity: identity
+    }), "utf8");
+    markSearchIndexDirty(`project card synced: ${relativePath}`);
+
+    const index = update_index ? await updateProjectsIndex() : null;
     return {
-      action: "skipped",
-      reason: "project card does not exist",
+      action: exists ? "synced" : "created",
+      project_id: identity.project_id,
       project_name: detected.project_name,
       project_path: detected.project_path,
-      card_path: relativePath
+      card_path: relativePath,
+      detected_stack: detected.stack,
+      commands: detected.commands,
+      index
     };
-  }
-
-  if (!existingText && exists) {
-    existingText = stripBom(await fs.readFile(target, "utf8"));
-  }
-  const fields = parseSimpleFrontmatterFields(existingText);
-  const nextDescription = description || fields.description || existingCard?.description || "";
-  const nextStatus = status || fields.status || existingCard?.status || "active";
-
-  await atomicWriteFile(target, await buildRichProjectCardMd(detected, {
-    description: nextDescription,
-    status: nextStatus,
-    existing_text: existingText,
-    project_identity: identity
-  }), "utf8");
-  markSearchIndexDirty(`project card synced: ${relativePath}`);
-
-  const index = update_index ? await updateProjectsIndex() : null;
-  return {
-    action: exists ? "synced" : "created",
-    project_id: identity.project_id,
-    project_name: detected.project_name,
-    project_path: detected.project_path,
-    card_path: relativePath,
-    detected_stack: detected.stack,
-    commands: detected.commands,
-    index
-  };
+  });
 }
 
 function replaceOrAppendSection(text, sectionName, content, mode) {
@@ -3878,9 +3821,11 @@ async function updateProjectCard({
   }
 
   const card = await findProjectCard(name);
-  const text = stripBom(await fs.readFile(card.absolute_path, "utf8"));
-  const updated = replaceOrAppendSection(text, section, content, mode);
-  await atomicWriteFile(card.absolute_path, updated, "utf8");
+  await withExclusiveFile(card.absolute_path, async () => {
+    const text = stripBom(await fs.readFile(card.absolute_path, "utf8"));
+    const updated = replaceOrAppendSection(text, section, content, mode);
+    await atomicWriteFile(card.absolute_path, updated, "utf8");
+  });
   markSearchIndexDirty(`project card updated: ${card.card_path}`);
   const index = update_index ? await updateProjectsIndex() : null;
   return {
@@ -3979,7 +3924,7 @@ async function refreshProjectMemory({
 
   let search_index = null;
   if (rebuild_search) {
-    search_index = await searchRuntime.rebuild({ include_external_project_files: true });
+    search_index = await searchRuntime.rebuildIfSupported({ include_external_project_files: true });
   }
 
   return {
@@ -4202,7 +4147,7 @@ async function buildProjectContextPack({
       limit: 3,
       membrane_policy: "exclude"
     }),
-    captureProjectState(identity.project_root),
+    captureProjectState(identity.project_root, { forContext: true }),
     readProjectTextIfExists(identity.project_root, "AGENTS.md"),
     readProjectTextIfExists(identity.project_root, ".ai-dev/project-brief.md"),
     readProjectTextIfExists(identity.project_root, ".ai-dev/project-map.md"),
@@ -4220,7 +4165,7 @@ async function buildProjectContextPack({
     projectBrief: brief,
     projectMap,
     qualityGate,
-    extras: await loadContextExtras({ projectRoot: identity.project_root, stateRoot: taskStateRoot, repositoryId: identity.repository_id, projectId: identity.project_id, task, stack: detected.stack }),
+    extras: await loadContextExtras({ projectRoot: identity.project_root, stateRoot: taskStateRoot, repositoryId: identity.repository_id, projectId: identity.project_id, branch: projectState?.branch || "", task, stack: detected.stack }),
     maxSourceFiles,
     maxChars
   });
@@ -4289,7 +4234,7 @@ async function projectContextStatus({ project_path }) {
       next_step: "Run compile_project_context for the current task."
     };
   }
-  const state = await captureProjectState(identity.project_root);
+  const state = await captureProjectState(identity.project_root, { forContext: true });
   return {
     project_path: identity.project_root,
     project_id: identity.project_id,
@@ -4430,7 +4375,7 @@ async function projectPilotStatus({ pilot_id = "", project_path = "" } = {}) {
 // Extension tools live in src/extensions/* and receive shared runtime services
 // through this host object (see src/tool-extensions.mjs).
 const extensions = createExtensionTools({
-  vaultRoot, taskStateRoot, taskStore, skillOutcomeStore, pilotStore, usageLedger, sessionStore,
+  vaultRoot, installLayout, taskStateRoot, taskStore, skillOutcomeStore, pilotStore, usageLedger, sessionStore,
   instinctStore, callTool,
   serverRoot: path.resolve(serverDir, ".."),
   resolveProjectIdentity, detectProject, captureProjectState, readProjectTextIfExists,
@@ -4454,8 +4399,8 @@ const extensions = createExtensionTools({
     systemDashboard: systemDashboardRelativePath,
     systemDashboardState: systemDashboardStateRelativePath
   },
-  searchIndexPath, skillRoutingEvalCasesPath,
-  frontendQaRunnerPath, frontendQaPackagePath, frontendQaArtifactsRoot,
+  searchIndexPath, skillRoutingEvalCasesPath, frontendQaRunnerPath, frontendQaPackagePath, frontendQaArtifactsRoot,
+  handler: (name) => extensions.handlers.get(name),
   // `tools` is assembled from the extension definitions below, so it is read lazily.
   toolCount: () => tools.length,
   safePath, fileStatus, pathExists, readJsonIfExists, writeJson, writeText, listMarkdownFiles,
@@ -4466,18 +4411,12 @@ const extensions = createExtensionTools({
   // drives; the named wrappers below are what the system extension's health
   // checks ask for, and `runSearchEval` is the search extension's own tool
   // reached the same way `prepare_pull_request` is.
-  search: searchRuntime, embeddings: embeddingRuntime, dense: denseRuntime,
+  search: searchRuntime, dense: denseRuntime,
   searchIndexStatus: (args) => searchRuntime.status(args),
   rebuildSearchIndex: (args) => searchRuntime.rebuild(args),
   searchIndex: (args) => searchRuntime.search(args),
   hybridSearchIndex: (args) => searchRuntime.hybridSearch(args),
-  // The health check grades this payload, so it carries the backend choice too:
-  // with ONNX selected, a missing Python stack is not what "dense search is not
-  // set up" means, and the advice differs (docs/DEFECTS.md, Д-62).
-  embeddingStatus: async (args) => ({
-    ...await embeddingRuntime.status(args),
-    dense_backend: await denseRuntime.describe()
-  }),
+  embeddingStatus: (args) => denseRuntime.status(args),
   runSearchEval: (args) => extensions.handlers.get("run_search_eval")(args),
   // The sibling tools the lifecycle extension drives. Reached through the
   // registry rather than `callTool`, so a composed run records one ledger entry
@@ -4493,7 +4432,7 @@ const extensions = createExtensionTools({
   skillCatalogRoot, skillSourcesRoot: sourcesRoot, skillRegistryDir: registryDir,
   collectCustomSkills, collectDesignSkills, collectMembraneSkills, collectExternalSkills,
   writeSkillTaxonomyArtifacts, syncSkillCards, projectRecommendationContext,
-  embedTexts: (args) => embeddingRuntime.embedTexts(args),
+  embedTexts: (args) => denseRuntime.embed(args),
   // Frontend product state and project-card writers. The state readers stay here
   // because `compile_project_context`, `verify_task` and the product tools that
   // have not been extracted yet all read them; the frontend extensions reach
@@ -4530,11 +4469,11 @@ const tools = [...buildToolDefinitions({
 // Capability profiles narrow what `tools/list` advertises — never what
 // `callTool` accepts. A client that already knows a tool's name keeps working
 // after the surface is narrowed; the saving is the schema text a model would
-// otherwise carry for 133 tools it is not going to use. Resolved once, because
+// otherwise carry for tools it is not going to use. Resolved once, because
 // the setting cannot change without restarting the server.
 const activeProfiles = profilesFromEnvironment();
 
-const profiledTools = activeProfiles.all ? tools : filterToolsByProfiles(tools, activeProfiles.ids);
+const profiledTools = filterToolsByProfiles(tools, activeProfiles.ids);
 
 /**
  * The tool list as the active profiles leave it.
@@ -4543,25 +4482,6 @@ const profiledTools = activeProfiles.all ? tools : filterToolsByProfiles(tools, 
  */
 function visibleTools() {
   return profiledTools;
-}
-
-async function searchKnowledge({ query, limit = 10 }) {
-  if (!query || typeof query !== "string") throw new Error("query is required.");
-  const files = await listMarkdownFiles(vaultRoot);
-  const matches = [];
-  for (const file of files) {
-    if (file.includes("03-skills-catalog/sources/membrane/application-skills/skills/")) continue;
-    const text = await readText(file);
-    const score = scoreText(query, [file, text.slice(0, 8000)]);
-    if (score > 0) {
-      matches.push({
-        path: file,
-        score,
-        preview: text.replace(/\s+/g, " ").slice(0, 240)
-      });
-    }
-  }
-  return matches.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path)).slice(0, limit);
 }
 
 async function projectRecommendationContext({ project, project_path } = {}) {
@@ -4646,6 +4566,7 @@ async function searchSkills({
   const items = await readSkillIndex();
   const selectedGroup = group ? canonicalSkillGroup(group) : "";
   const selectedSubgroup = String(subgroup || "").toLowerCase().trim().replace(/[\s_]+/g, "-");
+  const alias = skillSearchAlias(query);
   return items
     .filter((item) => !source || item.source.includes(source))
     .filter((item) => !selectedGroup || item.primary_group === selectedGroup)
@@ -4671,7 +4592,11 @@ async function searchSkills({
         item.description ?? "",
         item.use_when ?? ""
       ]);
-      return { item, match_score: matchScore, score: matchScore + Number(item.quality_score || 0) / 50 };
+      // A literal phrase outranks an alias, which outranks a single partial hit.
+      const aliasScore = alias && item.primary_group === alias[0]
+        ? (item.name.toLowerCase().includes(alias[1]) ? 3 : 1) : 0;
+      const relevance = Math.max(matchScore, aliasScore);
+      return { item, match_score: relevance, score: relevance + Number(item.quality_score || 0) / 50 };
     })
     .filter((entry) => entry.match_score > 0)
     .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
@@ -4692,14 +4617,15 @@ async function readSkill({ name, source }) {
   return readText(path.join("03-skills-catalog", item.path));
 }
 
-async function dispatchTool(name, args) {
-  if (name === "search_knowledge") return textContent(await searchKnowledge(args));
+async function dispatchTool(name, args, context = {}) {
+  // Over the search index, not every file on disk.
+  if (name === "search_knowledge") return textContent(await searchRuntime.searchKnowledge(args));
   if (name === "read_knowledge") return textContent(await readText(args.path));
-  if (name === "search_skills") return textContent(await searchSkills(args));
+  if (name === "search_skills") return textContent(await searchSkills(args).then((found) => (wantsDetails(args) ? found : found.map(skillRow))));
   if (name === "read_skill") return textContent(await readSkill(args));
   if (name === "query_ui_ux_knowledge") return textContent(await queryUiUxKnowledge(args));
-  if (name === "list_skill_groups") return textContent(await listSkillGroups(args));
-  if (name === "browse_skill_group") return textContent(await browseSkillGroup(args));
+  if (name === "list_skill_groups") return textContent(await listSkillGroups(args).then((listing) => (wantsDetails(args) ? listing : skillGroupsView(listing))));
+  if (name === "browse_skill_group") return textContent(await browseSkillGroup(args).then((found) => (wantsDetails(args) ? found : { ...found, results: found.results.map(skillRow) })));
   if (name === "rebuild_skill_taxonomy") return textContent(await rebuildSkillTaxonomy(args));
   if (name === "sync_skill_overlays") return textContent(await syncSkillOverlays(args));
   if (name === "list_skill_overlays") return textContent(await listSkillOverlays(args));
@@ -4756,7 +4682,7 @@ async function dispatchTool(name, args) {
   if (name === "write_knowledge_note") return textContent(await writeKnowledgeNote(args));
   if (name === "append_knowledge_note") return textContent(await appendKnowledgeNote(args));
   const extension = extensions.handlers.get(name);
-  if (extension) return textContent(await extension(args));
+  if (extension) return textContent(await extension(args, context));
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -4779,21 +4705,21 @@ async function dispatchTool(name, args) {
  *
  * @param {string} name - Tool name.
  * @param {object} args - Tool arguments.
- * @param {{ transportMs?: number }} [context] - Transport overhead to add to the recorded duration.
+ * @param {{ transportMs?: number, signal?: AbortSignal, onProgress?: (event: object) => void }} [context] - Transport overhead to add to the recorded duration; the request's cancellation and a progress listener, for the tools that take them.
  * @returns {Promise<{ content: Array<{ type: string, text: string }> }>}
  */
-async function callTool(name, args, { transportMs = 0 } = {}) {
+async function callTool(name, args, { transportMs = 0, ...context } = {}) {
   const startedAt = Date.now();
   const overhead = Math.max(0, Number(transportMs) || 0);
   const hints = usageHintsFromArgs(args);
-  const record = (ok, error = "") => {
+  const record = (ok, error = "", answer = error) => {
     usageLedger
-      .recordToolCall({ tool: name, ok, durationMs: Date.now() - startedAt + overhead, error, ...hints })
+      .recordToolCall({ tool: name, ok, durationMs: Date.now() - startedAt + overhead, error, ...hints, ...answerMeasures(args, answer) })
       .catch(() => undefined);
   };
   try {
-    const result = await dispatchTool(name, args);
-    record(true);
+    const result = await dispatchTool(name, args, context);
+    record(true, "", result?.content?.map((item) => item.text ?? "").join("") ?? "");
     return result;
   } catch (error) {
     record(false, error instanceof Error ? error.message : String(error));
@@ -4895,14 +4821,15 @@ export {
   activeProfiles,
   assertNotProtectedProjectRoot,
   callTool,
-  // Where the runtime keeps the two things a first run builds. Exported so
+  // Where the runtime keeps what a first run builds. Exported so
   // `scripts/first-run.mjs` asks the runtime instead of re-deriving the
   // fallback chain — the mismatch that made a checkout look empty.
-  embeddingsDir,
   extensionReadOnlyTools,
   resolveTaskProjectRoot,
   safeProjectRoot,
+  installLayout,
   searchIndexPath,
+  seedSync,
   shutdownBgeWorkers,
   skillRoutingEvalCasesPath,
   tools,

@@ -188,6 +188,57 @@ test("a snapshot of a repository without a commit yet has no parent", async (t) 
   assert.equal(runGit(root, ["rev-list", "--count", snapshot.commit]), "1");
 });
 
+test("two task stores racing on the same record give each snapshot a distinct, matching ref", async (t) => {
+  const { repo } = await repoFixture(t);
+  const { taskStore, record } = await taskStoreFixture(t, repo);
+  const other = new TaskStore({ stateRoot: taskStore.stateRoot });
+  const results = await Promise.all([taskStore, other].map((store, index) => captureTaskSnapshot({
+    taskStore: store, record, worktreePath: repo, label: `client ${index}`
+  })));
+  assert.deepEqual(results.map(({ snapshot }) => snapshot.sequence).sort(), [1, 2]);
+  const refs = await listSnapshotRefs({ worktreePath: repo, taskId: record.id });
+  const stored = taskSnapshots(await taskStore.read(record.id));
+  assert.equal(stored.length, 2);
+  assert.deepEqual(refs, stored.map(({ ref, sequence, commit }) => ({ ref, sequence, commit })));
+  await taskStore.update(record.id, (current) => ({ ...current, status: "complete" }));
+  await assert.rejects(captureTaskSnapshot({ taskStore, record, worktreePath: repo }), /Completed task/);
+  assert.deepEqual(await listSnapshotRefs({ worktreePath: repo, taskId: record.id }), refs);
+});
+
+test("a rollback refuses to overwrite an ignored file absent from the undo snapshot", async (t) => {
+  const { repo } = await repoFixture(t);
+  const { taskStore, record } = await taskStoreFixture(t, repo);
+  await writeFile(repo, "draft.txt", "old\n");
+  const first = await captureTaskSnapshot({ taskStore, record, worktreePath: repo });
+  await writeFile(repo, ".gitignore", "node_modules/\ndraft.txt\n");
+  await writeFile(repo, "draft.txt", "new\n");
+  await assert.rejects(rollbackTaskToSnapshot({
+    taskStore, record: first.task, worktreePath: repo, snapshotId: first.snapshot.snapshot_id
+  }), /missing from the undo snapshot: draft.txt/);
+  assert.equal(await readFileOrNull(repo, "draft.txt"), "new\n");
+  assert.equal(await readFileOrNull(repo, ".gitignore"), "node_modules/\ndraft.txt\n");
+});
+
+test("a rollback reports staged additions it removes, and preserves files ignored when undo was captured", async (t) => {
+  const { repo } = await repoFixture(t);
+  const { taskStore, record } = await taskStoreFixture(t, repo);
+  const first = await captureTaskSnapshot({ taskStore, record, worktreePath: repo });
+  await writeFile(repo, ".gitignore", "node_modules/\nscratch/\n");
+  await writeFile(repo, "scratch/draft.txt", "local draft\n");
+  await writeFile(repo, "late.js", "staged\n");
+  runGit(repo, ["add", "late.js"]);
+  const staged = runGit(repo, ["ls-files", "--stage"]);
+  const result = await rollbackTaskToSnapshot({
+    taskStore, record: first.task, worktreePath: repo, snapshotId: first.snapshot.snapshot_id
+  });
+  assert.equal(await readFileOrNull(repo, "scratch/draft.txt"), "local draft\n");
+  assert.equal(await readFileOrNull(repo, "late.js"), null);
+  assert.deepEqual(result.removed_files, ["late.js"]);
+  assert.deepEqual(result.removed_unsnapshotted_files, ["late.js"]);
+  assert.equal(runGit(repo, ["ls-files", "--stage"]), staged);
+  assert.equal(runGit(repo, ["show", `${result.undo.commit}:late.js`]), "staged");
+});
+
 test("the full cycle: change, snapshot, change again, roll back, roll the rollback back", async (t) => {
   const { repo } = await repoFixture(t);
   const { taskStore, record } = await taskStoreFixture(t, repo);
@@ -393,7 +444,7 @@ test("a removed ref is reported as unavailable, and restoring an unknown commit 
 });
 
 
-// Д-15. A rollback brings the tree to the snapshot's state, so a file written
+// A rollback brings the tree to the snapshot's state, so a file written
 // after it goes — including one a person put there from another terminal. It
 // cannot be told apart from the task's own new file, so it is named instead of
 // quietly deleted, and separately when this task has never snapshotted it.

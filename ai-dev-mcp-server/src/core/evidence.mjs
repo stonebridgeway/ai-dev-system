@@ -30,17 +30,23 @@ async function git(projectRoot, args) {
   }
 }
 
-/**
- * A git porcelain path can be quoted and, for renames/copies, carry an
- * `orig -> new` pair. Return the on-disk path that matters (the destination).
- */
-function porcelainWorkingPath(entry) {
-  let raw = String(entry).trim();
-  const arrow = raw.indexOf(" -> ");
-  if (arrow >= 0) raw = raw.slice(arrow + 4);
-  if (raw.startsWith("\"") && raw.endsWith("\"")) raw = raw.slice(1, -1);
-  return raw;
+// Git's -z format supplies literal paths, not quoted or octal-escaped names.
+// A rename or copy lists the destination first and the old path separately.
+function statusEntries(output) {
+  const fields = output.split("\0");
+  const entries = [];
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i];
+    if (!field) continue;
+    const original = /[RC]/.test(field.slice(0, 2)) ? `\0${fields[++i]}` : "";
+    entries.push({ file: field.slice(3), status: field + original });
+  }
+  return entries;
 }
+
+// A persisted context pack must not invalidate itself. Task verification
+// still fingerprints every dirty path, including the generated files.
+const CONTEXT_OUTPUT = /^\.ai-dev\/context\/(?:latest|packs\/ctx-\d{14}-[a-f0-9]{10})\.(?:json|md)$/;
 
 /**
  * Hash the *contents* of a fixed set of working-tree paths so that editing an
@@ -49,7 +55,7 @@ function porcelainWorkingPath(entry) {
  */
 async function hashFileSet(root, relativePaths) {
   const digest = crypto.createHash("sha256");
-  const ordered = [...new Set(relativePaths.map(porcelainWorkingPath).filter(Boolean))].sort();
+  const ordered = [...new Set(relativePaths.filter(Boolean))].sort();
   const truncated = ordered.length > DIRTY_CONTENT_MAX_FILES;
   for (const relative of ordered.slice(0, DIRTY_CONTENT_MAX_FILES)) {
     const absolute = path.join(root, relative);
@@ -88,7 +94,7 @@ async function hashFileSet(root, relativePaths) {
  * every file outside the usual build/vendor directories, so a plain edit still
  * moves the fingerprint.
  */
-async function filesystemFingerprint(root) {
+async function filesystemFingerprint(root, forContext) {
   const digest = crypto.createHash("sha256");
   let count = 0;
   let truncated = false;
@@ -118,6 +124,7 @@ async function filesystemFingerprint(root) {
         continue;
       }
       const relative = path.relative(root, absolute).replaceAll(path.sep, "/");
+      if (forContext && CONTEXT_OUTPUT.test(relative)) continue;
       digest.update(`${relative}\0${stat.size}\0${stat.mtimeMs}\n`);
       count += 1;
       if (count >= FILESYSTEM_WALK_MAX_FILES) {
@@ -140,13 +147,14 @@ async function filesystemFingerprint(root) {
  * `"weak"` only when nothing could be fingerprinted.
  *
  * @param {string} projectRoot - Repository or directory path.
+ * @param {{ forContext?: boolean }} [options] - Ignore the compiler's own outputs for pack freshness only.
  * @returns {Promise<{ kind: "git" | "filesystem", project_root: string, git: boolean, head?: string, branch?: string, dirty?: boolean, dirty_files?: string[], status_hash?: string, content_hash?: string, file_count?: number, fingerprint: string, captured_at: string, strength: "strong" | "medium" | "weak" }>}
  */
-export async function captureProjectState(projectRoot) {
+export async function captureProjectState(projectRoot, { forContext = false } = {}) {
   const rootResult = await git(projectRoot, ["rev-parse", "--show-toplevel"]);
   if (!rootResult.ok) {
     const resolvedRoot = path.resolve(projectRoot);
-    const walk = await filesystemFingerprint(resolvedRoot);
+    const walk = await filesystemFingerprint(resolvedRoot, forContext);
     return {
       kind: "filesystem",
       project_root: resolvedRoot,
@@ -165,14 +173,14 @@ export async function captureProjectState(projectRoot) {
   const [head, branch, status] = await Promise.all([
     git(gitRoot, ["rev-parse", "HEAD"]),
     git(gitRoot, ["branch", "--show-current"]),
-    git(gitRoot, ["status", "--porcelain=v1", "--untracked-files=all"])
+    git(gitRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
   ]);
-  const statusText = status.stdout.replace(/\r\n/g, "\n").trimEnd();
-  const dirtyFiles = statusText
-    ? statusText.split("\n").map((line) => line.slice(3).trim()).filter(Boolean)
-    : [];
+  const entries = statusEntries(status.stdout);
+  const dirtyFiles = entries.map((entry) => entry.file);
+  const inputs = forContext ? entries.filter((entry) => !CONTEXT_OUTPUT.test(entry.file)) : entries;
+  const statusText = inputs.map((entry) => entry.status).join("\0");
   const headValue = head.ok ? head.stdout.trim() : "";
-  const dirtyContent = await hashFileSet(gitRoot, dirtyFiles);
+  const dirtyContent = await hashFileSet(gitRoot, inputs.map((entry) => entry.file));
   return {
     kind: "git",
     project_root: gitRoot,

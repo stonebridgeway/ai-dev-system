@@ -141,3 +141,37 @@ test("instincts written under the old project key are read, then adopted by the 
   // A worktree of the same clone now sees the migrated instinct too.
   assert.equal((await store2.list({ repositoryId: "repository-1", projectId: "project-worktree" })).length, 2);
 });
+
+test("same pattern in separate repositories is independently addressable, including legacy duplicates", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "instinct-ids-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new InstinctStore({ stateRoot: root });
+  const pattern = { trigger: "when a fixture breaks", action: "read the assertion", confidence: 0.9 };
+  const a = (await store.record({ ...pattern, projectId: "a" })).instinct;
+  const b = (await store.record({ ...pattern, projectId: "b" })).instinct;
+  assert.notEqual(a.id, b.id);
+  assert.equal((await store.promotionCandidates())[0].projects, 2);
+  assert.equal((await store.record({ ...pattern, projectId: "b" })).instinct.id, b.id);
+  assert.equal((await store.adjust(b.id, "retire")).project_id, "b");
+  assert.equal((await store.list({ projectId: "a" })).length, 1);
+  assert.equal((await store.list({ projectId: "b" })).length, 0);
+  assert.equal((await store.record({ ...pattern, scope: "global" })).instinct.scope, "global");
+
+  await fs.writeFile(store.filePath, JSON.stringify({ instincts: [a, { ...b, id: a.id }] }));
+  const migrated = (await store.list({ projectId: "b" }))[0];
+  assert.notEqual(migrated.id, a.id);
+  await store.markPromoted([migrated.id], { skill: "test" });
+  assert.equal((await store.list({ projectId: "a" })).length, 1);
+  assert.equal((await store.list({ projectId: "b" })).length, 0);
+});
+
+test("repeated imports never raise confidence above 0.7 or reduce a stronger local record", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "instinct-cap-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const store = new InstinctStore({ stateRoot: root });
+  const entry = { trigger: "when exporting", action: "remove evidence", observations: 18 };
+  const result = await store.importInstincts([entry, entry, { ...entry, confidence: 0.95 }]);
+  assert.deepEqual(result.map((row) => row.instinct.confidence), [0.7, 0.7, 0.7]);
+  const confirmed = await store.adjust(result[0].instinct.id, "confirm");
+  assert.equal((await store.importInstincts([entry]))[0].instinct.confidence, confirmed.confidence);
+});
