@@ -88,6 +88,7 @@ function assertOk(result, label) {
 
 async function gitPaths(root, args) {
   const result = assertOk(await git(root, args), `git ${args[0]}`);
+  if (result.truncated) throw new Error(`git ${args[0]} returned an incomplete path list.`);
   return result.stdout.split("\0").filter(Boolean);
 }
 
@@ -222,8 +223,8 @@ export async function captureSnapshot({ worktreePath, taskId, sequence, label = 
       await git(root, [...SNAPSHOT_IDENTITY, "commit-tree", tree, ...(head ? ["-p", head] : []), "-m", message]),
       "git commit-tree"
     ).stdout.trim();
-    assertOk(await git(root, ["update-ref", ref, commit]), "git update-ref");
     const files = await changedPaths(root, head, commit);
+    assertOk(await git(root, ["update-ref", ref, commit]), "git update-ref");
     return {
       snapshot_id: snapshotIdFor(sequence),
       sequence: Number(sequence),
@@ -291,18 +292,44 @@ async function removeEmptyDirectories(root, removed) {
  * because the snapshot never carried them; neither is a nested repository,
  * which is reported in `kept_files` instead.
  *
- * @param {{ worktreePath: string, commit: string }} input
+ * @param {{ worktreePath: string, commit: string, undoCommit?: string }} input
  * @returns {Promise<{ commit: string, restored_files: number, removed_files: string[], kept_files: string[] }>}
  */
-export async function restoreSnapshot({ worktreePath, commit }) {
+export async function restoreSnapshot({ worktreePath, commit, undoCommit }) {
   const { root } = await repositoryContext(worktreePath);
   const verified = await git(root, ["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]);
   if (!verified.ok) throw new Error(`Snapshot commit is not in this repository: ${commit}`);
   const snapshotted = new Set(await gitPaths(root, ["ls-tree", "-r", "--name-only", "-z", commit]));
+  // Restoring .gitignore may expose a previously ignored file. Never delete
+  // anything the undo snapshot did not capture, or overwrite such a file
+  // with an older tracked copy.
+  const before = new Set(await gitPaths(root, undoCommit
+    ? ["ls-tree", "-r", "--name-only", "-z", undoCommit]
+    : ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]));
+  for (const relative of snapshotted) {
+    if (before.has(relative)) continue;
+    const target = insideRoot(root, relative);
+    if (!target) continue;
+    const stat = await fs.lstat(target).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (!stat) continue;
+    // Undoing a rollback can encounter an unchanged dependency that became
+    // ignored again. An identical ordinary file has no local edits to lose.
+    if (stat.isFile()) {
+      const local = assertOk(await git(root, ["hash-object", "--no-filters", "--", relative]), "git hash-object");
+      const saved = assertOk(await git(root, ["rev-parse", "--verify", `${commit}:${relative}`]), "git rev-parse");
+      if (local.stdout.trim() === saved.stdout.trim()) continue;
+    }
+    throw new Error(`Cannot restore over a path missing from the undo snapshot: ${relative}`);
+  }
   // An empty snapshot tree has no pathspec to match, so `git restore` would
   // refuse it; there is nothing to write back either way.
   if (snapshotted.size) {
-    assertOk(await git(root, ["restore", "--source", commit, "--worktree", "--", "."]), "git restore");
+    // Without --overlay Git silently deletes staged additions before the
+    // removal loop can report them.
+    assertOk(await git(root, ["restore", "--overlay", "--source", commit, "--worktree", "--", "."]), "git restore");
   }
   // What is on disk is read after the restore, so the ignore rules that decide
   // it are the snapshot's own: a task that edited `.gitignore` and rolled back
@@ -311,7 +338,7 @@ export async function restoreSnapshot({ worktreePath, commit }) {
   const removed = [];
   const kept = [];
   for (const relative of present) {
-    if (snapshotted.has(relative)) continue;
+    if (snapshotted.has(relative) || !before.has(relative)) continue;
     const target = insideRoot(root, relative);
     if (!target) continue;
     const stat = await fs.lstat(target).catch(() => null);
@@ -437,15 +464,19 @@ async function applyRetention({ taskStore, record, worktreePath }) {
  */
 export async function captureTaskSnapshot({ taskStore, record, worktreePath, label = "", trigger = "manual", required = true }) {
   try {
-    const snapshot = await captureSnapshot({
-      worktreePath,
-      taskId: record.id,
-      sequence: nextSnapshotSequence(record),
-      label,
-      turn: Array.isArray(record.checkpoints) ? record.checkpoints.length : 0,
-      trigger
-    });
-    const stored = await taskStore.update(record.id, (current) => {
+    // Sequence allocation, ref creation and recording share the task lock.
+    // Two clients may have read the same record before either starts Git.
+    let snapshot;
+    const stored = await taskStore.update(record.id, async (current) => {
+      if (current.status === "complete") throw new Error("Completed task cannot be snapshotted.");
+      snapshot = await captureSnapshot({
+        worktreePath,
+        taskId: current.id,
+        sequence: nextSnapshotSequence(current),
+        label,
+        turn: Array.isArray(current.checkpoints) ? current.checkpoints.length : 0,
+        trigger
+      });
       current.snapshots = [...taskSnapshots(current), snapshot];
       return current;
     });
@@ -515,7 +546,7 @@ export async function rollbackTaskToSnapshot({ taskStore, record, worktreePath, 
     label: `Before rollback to ${target.snapshot_id}`,
     trigger: "rollback"
   });
-  const restore = await restoreSnapshot({ worktreePath, commit: target.commit });
+  const restore = await restoreSnapshot({ worktreePath, commit: target.commit, undoCommit: undo.snapshot.commit });
   const unsnapshotted = unsnapshottedRemovals(record, restore.removed_files);
   const task = await taskStore.update(record.id, (current) => {
     current.rollbacks = [...(Array.isArray(current.rollbacks) ? current.rollbacks : []), {

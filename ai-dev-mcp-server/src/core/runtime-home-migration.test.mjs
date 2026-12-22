@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { skipSymlinks } from "../../test/fixtures/symlinks.mjs";
 import {
   CODEX_LEGACY_FOLDERS,
   describeRuntimeHome,
@@ -152,14 +153,11 @@ process.stdout.write(JSON.stringify(result));`;
 });
 
 test("a link in the old tree moves as a link, and doctor does not call a skipped one clean", async (t) => {
-  if (process.platform === "win32") {
-    t.skip("creating a symlink needs a privilege Windows does not give by default");
-    return;
-  }
+  if (skipSymlinks) return t.skip(skipSymlinks);
   const { root, aiDevHome, legacy, env } = await fixture(t);
   const elsewhere = path.join(root, "other-disk", "models");
   await write(path.join(elsewhere, "bge-m3-onnx", "model.onnx"), "weights");
-  await fs.symlink(elsewhere, path.join(legacy, "models"));
+  await fs.symlink(elsewhere, path.join(legacy, "models"), "dir");
   const result = await migrateDoubledRuntimeHome({ env });
   assert.equal(result.moved, 1);
   assert.equal(await fs.readlink(path.join(aiDevHome, "models")), elsewhere);
@@ -167,7 +165,7 @@ test("a link in the old tree moves as a link, and doctor does not call a skipped
 
   // A link that cannot move — the destination is taken — is listed, not skipped.
   await fs.mkdir(legacy, { recursive: true });
-  await fs.symlink(elsewhere, path.join(legacy, "models"));
+  await fs.symlink(elsewhere, path.join(legacy, "models"), "dir");
   await migrateDoubledRuntimeHome({ env });
   const info = await describeRuntimeHome({ env });
   assert.deepEqual(info.legacy_files, ["models"]);

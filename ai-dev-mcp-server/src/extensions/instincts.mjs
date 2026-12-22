@@ -1,5 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { atomicWriteFile } from "../core/atomic-files.mjs";
+import { atomicWriteFile, withExclusiveFile } from "../core/atomic-files.mjs";
 import { proposeInstincts } from "../core/instinct-proposals.mjs";
 import {
   INSTINCT_DOMAINS,
@@ -262,7 +263,7 @@ export function createInstinctTools(host) {
       },
       async update_instinct(args) {
         const instinct = await host.instinctStore.adjust(args.id, args.action, { note: args.note, taskId: args.task_id });
-        return { action: `instinct_${args.action}ed`.replace("promoteed", "promoted"), instinct };
+        return { action: `instinct_${args.action.replace(/e$/, "")}ed`, instinct };
       },
       async evolve_instincts(args) {
         const { identity } = await projectFor(args);
@@ -276,7 +277,13 @@ export function createInstinctTools(host) {
           if (args.write_drafts) {
             if (!host.vaultRoot) throw new Error("vaultRoot is not configured; cannot write skill drafts.");
             const target = resolveWithinSync(host.vaultRoot, relativePath, { mode: "write" });
-            await atomicWriteFile(target, draft.markdown, "utf8");
+            await withExclusiveFile(target, async () => {
+              const exists = await fs.lstat(target).catch((error) => {
+                if (error.code !== "ENOENT") throw error;
+              });
+              if (exists) throw new Error(`Skill draft already exists: ${relativePath}. Move or rename it before evolving new instincts.`);
+              await atomicWriteFile(target, draft.markdown, "utf8");
+            });
             await host.instinctStore.markPromoted(cluster.instincts.map((item) => item.id), { skill: draft.name, path: relativePath });
             host.markSearchIndexDirty?.(`instinct skill draft: ${relativePath}`);
             written = relativePath;
@@ -307,7 +314,7 @@ export function createInstinctTools(host) {
           projectId: identity?.project_id || "",
           scope: args.scope,
           domain: args.domain,
-          minConfidence: Number(args.min_confidence) || 0.5
+          minConfidence: Number(args.min_confidence ?? 0.5)
         });
       },
       async import_instincts(args) {

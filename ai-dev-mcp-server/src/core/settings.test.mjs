@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { skipSymlinks } from "../../test/fixtures/symlinks.mjs";
 import { SETTINGS, applySettingsToEnvironment, readSettings, sessionEnvironment, settingsPath, writeSettings } from "./settings.mjs";
 
 async function home(t) {
@@ -300,12 +301,12 @@ test("a link to a settings file not made yet is written through, and stays a lin
   assert.equal(JSON.parse(await fs.readFile(path.join(dotfiles, "ai-dev.json"), "utf8")).language, "ru");
 });
 
-test("a link is followed as the system follows it: from the folder it lies in, through a chain, never into a folder that is not there", { skip: process.platform === "win32" && "symbolic links need a privilege on Windows" }, async (t) => {
+test("a link is followed as the system follows it: from the folder it lies in, through a chain, never into a folder that is not there", { skip: skipSymlinks }, async (t) => {
   const root = (await home(t)).AI_DEV_HOME;
   // The AI Dev home is itself a link, and the file a relative link up and out of it.
   await fs.mkdir(path.join(root, "data", "aidev"), { recursive: true });
   await fs.mkdir(path.join(root, "data", "dotfiles"));
-  await fs.symlink(path.join(root, "data", "aidev"), path.join(root, "home-link"));
+  await fs.symlink(path.join(root, "data", "aidev"), path.join(root, "home-link"), "dir");
   const linked = { AI_DEV_HOME: path.join(root, "home-link") };
   await fs.symlink("../dotfiles/ai-dev.json", settingsPath(linked));
   await writeSettings({ language: "ru" }, { env: linked });

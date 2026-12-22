@@ -42,10 +42,12 @@ import {
   isMembraneSkill,
   membraneSourceLayout,
   MEMBRANE_SOURCE_IDS,
+  partitionSkillSources,
   skillCardPath,
   skillGroupNotePath
 } from "./core/skill-catalog.mjs";
 import {
+  mergeSkillCards,
   renderSkillCard,
   skillCardPublic,
   skillCardUnchanged,
@@ -175,6 +177,7 @@ import {
   SKILL_IMPORT_INSTRUCTION_POLICY,
   SKILL_IMPORT_QUALITY_FLOOR,
   SKILL_IMPORT_TRUST_LEVEL,
+  importedLicenseId,
   parseSkillFrontmatter,
   planSkillImport,
   readSkillImportCandidates,
@@ -1217,7 +1220,8 @@ async function readSkillCardsIndex({ syncIfMissing = false } = {}) {
   return Array.isArray(parsed) ? parsed : (parsed.cards || []);
 }
 
-async function syncSkillCards({
+const syncSkillCards = (args) => withCurrentSkillRegistry(skillRegistry, registryDir, () => syncSkillCardsHeld(args));
+async function syncSkillCardsHeld({
   sources = [],
   source = "",
   names = [],
@@ -1230,12 +1234,12 @@ async function syncSkillCards({
   const selectedNames = new Set([...searchEvalList(names), ...searchEvalList(name)].map((value) => value.toLowerCase()));
   const safeMax = Math.max(1, Math.min(Number(max_cards) || 200, include_membrane ? 5000 : 500));
 
-  const selected = items
+  const candidates = items
     .filter((item) => include_membrane || !isMembraneSkill(item))
     .filter((item) => !selectedSources.size || selectedSources.has(String(item.source || "").toLowerCase()))
     .filter((item) => !selectedNames.size || selectedNames.has(String(item.name || "").toLowerCase()))
-    .sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name))
-    .slice(0, safeMax);
+    .sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+  const selected = candidates.slice(0, safeMax);
 
   const cards = [];
   for (const item of selected) {
@@ -1278,8 +1282,10 @@ async function syncSkillCards({
     });
   }
 
-  await writeJson(skillCardsIndexRelativePath, cards);
-  await writeText(skillCardsCatalogRelativePath, skillCardsMarkdownIndex(cards));
+  const partial = selected.length < items.length;
+  const catalog = partial ? mergeSkillCards(items, await readSkillCardsIndex(), cards) : cards;
+  await writeJson(skillCardsIndexRelativePath, catalog);
+  await writeText(skillCardsCatalogRelativePath, skillCardsMarkdownIndex(catalog));
   markSearchIndexDirty("skill cards synced");
 
   return {
@@ -1366,12 +1372,7 @@ async function rebuildSkillTaxonomyHeld({ sync_cards = true } = {}) {
   const current = await readSkillIndex();
   const overlays = await readSkillOverlayDocument();
   const items = applySkillOverlays(current.map(classifySkill), overlays);
-  const bySource = {
-    custom: items.filter((item) => item.source === "custom"),
-    design: items.filter((item) => String(item.source || "").startsWith("design/")),
-    membrane: items.filter(isMembraneSkill),
-    external: items.filter((item) => String(item.source || "").startsWith("external/"))
-  };
+  const bySource = partitionSkillSources(items);
 
   await keepSkillRegistryDate(skillIndexPath, () => writeJson("03-skills-catalog/registries/skills.index.json", items));
   await writeJson("03-skills-catalog/registries/custom.skills.index.json", bySource.custom);
@@ -1406,7 +1407,9 @@ async function rebuildSkillTaxonomyHeld({ sync_cards = true } = {}) {
   };
 }
 
-async function syncSkillOverlays({ rebuild_registry = false } = {}) {
+// Read, modify and publish under the same cross-process lock as rebuild_index.
+const syncSkillOverlays = (args) => withCurrentSkillRegistry(skillRegistry, registryDir, () => syncSkillOverlaysHeld(args));
+async function syncSkillOverlaysHeld({ rebuild_registry = false } = {}) {
   const defaults = createSkillOverlayDocument();
   const existing = await readSkillOverlayDocument({ create: false });
   const document = {
@@ -1421,10 +1424,9 @@ async function syncSkillOverlays({ rebuild_registry = false } = {}) {
     skills: existing?.skills || {}
   };
   const current = await readSkillIndex();
-  const errors = validateSkillOverlayDocument(document, {
-    knownGroups: SKILL_GROUPS.map((item) => item.id),
-    knownSkills: current.map((item) => skillOverlayKey(item.source, item.name))
-  });
+  // Keep orphan metadata when a source disappears. The summary and quality
+  // report identify it, but it must not block unrelated edits or sync.
+  const errors = validateSkillOverlayDocument(document, { knownGroups: SKILL_GROUPS.map((item) => item.id) });
   if (errors.length) {
     return {
       action: "rejected",
@@ -1462,7 +1464,8 @@ async function listSkillOverlays({ source = "", name = "" } = {}) {
   };
 }
 
-async function upsertSkillOverlayRecord({
+const upsertSkillOverlayRecord = (args) => withCurrentSkillRegistry(skillRegistry, registryDir, () => upsertSkillOverlayRecordHeld(args));
+async function upsertSkillOverlayRecordHeld({
   source,
   name,
   overlay,
@@ -1481,10 +1484,9 @@ async function upsertSkillOverlayRecord({
     overlay,
     reviewer
   });
-  const errors = validateSkillOverlayDocument(document, {
-    knownGroups: SKILL_GROUPS.map((item) => item.id),
-    knownSkills: current.map((item) => skillOverlayKey(item.source, item.name))
-  });
+  // The target was checked against the live registry above. Other entries
+  // may refer to a skill from a previously installed source.
+  const errors = validateSkillOverlayDocument(document, { knownGroups: SKILL_GROUPS.map((item) => item.id) });
   if (errors.length) return { action: "rejected", errors };
   await writeJson(skillOverlaysRelativePath, document);
   const rebuild = rebuild_registry ? await rebuildIndex() : null;
@@ -2038,12 +2040,17 @@ async function importSelectedSkills({
     const staged = await stageSelectedSkills(plan.selected, path.join(target, "skills"));
     // The upstream licence travels with the copied skills; nothing else from the
     // clone does.
-    await fs.copyFile(path.join(clone, "LICENSE"), path.join(target, "LICENSE")).catch(() => {});
+    const licensePath = path.join(clone, "LICENSE");
+    const licenseStat = await fs.lstat(licensePath).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    const license = licenseStat?.isFile() ? await fs.readFile(licensePath) : null;
+    if (license) await atomicWriteFile(path.join(target, "LICENSE"), license);
     await atomicWriteJson(path.join(target, "upstream.json"), {
       schema_version: 1,
       repository: repository_url,
       commit,
-      license: "MIT",
+      license: importedLicenseId(license),
       imported_at: new Date().toISOString().slice(0, 10),
       trust: SKILL_IMPORT_TRUST_LEVEL,
       instruction_policy: SKILL_IMPORT_INSTRUCTION_POLICY,
@@ -2887,6 +2894,7 @@ async function referenceFactoryStatus({ project_path }) {
     };
   }
   const factory = state.reference_factory || null;
+  const coverageBlockers = referenceFactoryCoverageErrors(state);
   let nextStep = "Run plan_frontend_references with stage=concepts.";
   if (factory?.concepts?.status === "planned") {
     nextStep = "Generate, inspect, and register every concept artifact.";
@@ -2896,9 +2904,9 @@ async function referenceFactoryStatus({ project_path }) {
     nextStep = "Approve the direction recommended by Concept Jury.";
   } else if (factory?.coverage?.status === "planned") {
     nextStep = "Generate, inspect, and register every approved-direction baseline.";
-  } else if (state.approvals?.direction && factory?.coverage?.status !== "registered") {
+  } else if (coverageBlockers.length) {
     nextStep = "Run plan_frontend_references with stage=coverage.";
-  } else if (factory?.coverage?.status === "registered" && !state.approvals?.design_system) {
+  } else if (state.approvals?.direction && !state.approvals?.design_system) {
     nextStep = "Complete and approve the project design system.";
   } else if (state.approvals?.design_system) {
     nextStep = "Implementation may proceed while frontend_product_gate remains green.";
@@ -2912,7 +2920,7 @@ async function referenceFactoryStatus({ project_path }) {
     concept_jury: state.concept_jury || null,
     approved_direction: state.approvals?.direction || null,
     design_system_approved: Boolean(state.approvals?.design_system),
-    coverage_blockers: referenceFactoryCoverageErrors(state),
+    coverage_blockers: coverageBlockers,
     next_step: nextStep
   };
 }
@@ -2994,9 +3002,9 @@ async function frontendProductBuilder({
   const state = await readFrontendProductState(projectRoot, { required: false });
   const selectedMode = mode || state?.mode || (
     taskLooksLandingConversion(task) ? "landing"
-      : taskLooksBetaFrontend(task) ? "maintenance"
-        : /redesign|upgrade.*ui/i.test(task) ? "redesign"
-          : "new"
+      : /redesign|upgrade.*ui|редизайн/iu.test(task) ? "redesign"
+        : /\bnew\s+(?:dashboard|admin panel)\b|нов(?:ый|ую|ая)\s+(?:дашборд|панель)/iu.test(task) ? "new"
+          : taskLooksBetaFrontend(task) ? "maintenance" : "new"
   );
   let gate = null;
   if (state) {
@@ -3065,7 +3073,7 @@ async function updateFrontendProductBrief({
   };
   const saved = await writeFrontendProductState(projectRoot, next);
   const brief = buildFrontendProductFiles(saved).get(FRONTEND_PRODUCT_PATHS.designBrief);
-  await writeProjectFile(projectRoot, FRONTEND_PRODUCT_PATHS.designBrief, true);
+  await writeProjectFile(projectRoot, FRONTEND_PRODUCT_PATHS.designBrief, brief, true);
   return {
     action: "frontend_product_brief_updated",
     project_path: projectRoot,
@@ -4139,7 +4147,7 @@ async function buildProjectContextPack({
       limit: 3,
       membrane_policy: "exclude"
     }),
-    captureProjectState(identity.project_root),
+    captureProjectState(identity.project_root, { forContext: true }),
     readProjectTextIfExists(identity.project_root, "AGENTS.md"),
     readProjectTextIfExists(identity.project_root, ".ai-dev/project-brief.md"),
     readProjectTextIfExists(identity.project_root, ".ai-dev/project-map.md"),
@@ -4226,7 +4234,7 @@ async function projectContextStatus({ project_path }) {
       next_step: "Run compile_project_context for the current task."
     };
   }
-  const state = await captureProjectState(identity.project_root);
+  const state = await captureProjectState(identity.project_root, { forContext: true });
   return {
     project_path: identity.project_root,
     project_id: identity.project_id,

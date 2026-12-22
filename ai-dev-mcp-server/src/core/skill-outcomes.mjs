@@ -258,6 +258,18 @@ function createTerminalOutcome({ task, verification, projectState, projectIdenti
   };
 }
 
+// A passing verification may later be rejected by pilot review. Replaying a
+// completion must preserve that verdict, but only for the reviewed revision.
+function retainPilotReview(outcome, previous) {
+  if (previous?.human_review && previous.final_verification_id === outcome.final_verification_id
+    && previous.source_state_fingerprint === outcome.source_state_fingerprint) {
+    outcome.human_review = previous.human_review;
+    outcome.status = previous.status;
+    outcome.classification = previous.classification;
+  }
+  return outcome;
+}
+
 export class SkillOutcomeStore {
   constructor({ stateRoot }) {
     this.stateRoot = path.resolve(stateRoot);
@@ -333,7 +345,7 @@ export class SkillOutcomeStore {
     if (!outcome) return { recorded: false, summaries: {} };
     const store = await this.update((current) => {
       const index = current.outcomes.findIndex((item) => item.task_id === outcome.task_id);
-      if (index >= 0) current.outcomes[index] = outcome;
+      if (index >= 0) current.outcomes[index] = retainPilotReview(outcome, current.outcomes[index]);
       else current.outcomes.push(outcome);
       return current;
     });
@@ -349,10 +361,10 @@ export class SkillOutcomeStore {
     const outcomes = entries
       .map((entry) => createTerminalOutcome(entry))
       .filter(Boolean);
-    const store = await this.update((current) => ({
-      ...current,
-      outcomes
-    }));
+    const store = await this.update((current) => {
+      const previous = new Map(current.outcomes.map((item) => [item.task_id, item]));
+      return { ...current, outcomes: outcomes.map((item) => retainPilotReview(item, previous.get(item.task_id))) };
+    });
     return this.status(store);
   }
 

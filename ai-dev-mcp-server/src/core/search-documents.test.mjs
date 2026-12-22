@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { skipSymlinks } from "../../test/fixtures/symlinks.mjs";
 import {
   collectDocuments,
   collectDocumentsYielding,
@@ -16,7 +17,9 @@ import {
   sourceFingerprint
 } from "./search-documents.mjs";
 
-const symlinks = process.platform !== "win32";
+// Python produced the fixed hashes with POSIX traversal. Junctions follow
+// Windows rules in the two platform-specific traversal tests below.
+const pythonFixture = { includeExternalProjectFiles: false, platform: "linux" };
 
 function tempRoot(t, prefix) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -56,7 +59,7 @@ function buildVault(root) {
     { name: "", source: "external/membrane", categories: "abc", description: "", path: "", conflicts: [], quality_score: null },
     { name: "beta", source: "design", quality_score: 0, related_skills: ["alpha"], frameworks: { react: true }, compatibility: "Node 22", path: "sources/design/beta/" }
   ]).replace('"quality_score":87', '"quality_score":87.0'));
-  if (symlinks) {
+  if (!skipSymlinks) {
     fs.symlinkSync(path.join(root, "notes"), path.join(root, "linked"), "dir");
     fs.symlinkSync(path.join(root, "00-inbox", "Welcome.md"), path.join(root, "notes", "alias.md"));
   }
@@ -82,10 +85,10 @@ const PYTHON_DOCS = [
 ];
 const PYTHON_FINGERPRINT = "1f14c879fdb9429993cd07360c8c2525a4d9284faf7c4f03fdac2b738c063f0a";
 
-test("documents, ids and hashes are the ones the Python helper collected", { skip: !symlinks && "the fixture has symlinks" }, (t) => {
+test("documents, ids and hashes are the ones the Python helper collected", { skip: skipSymlinks }, (t) => {
   const root = tempRoot(t, "search-docs-");
   buildVault(root);
-  const { docs, duplicates } = collectDocuments({ vaultRoot: root, includeExternalProjectFiles: false });
+  const { docs, duplicates } = collectDocuments({ vaultRoot: root, ...pythonFixture });
   assert.equal(duplicates, 0);
   const byPath = new Map(docs.map((doc) => [doc.path, doc]));
   assert.equal(docs.length, PYTHON_DOCS.length, [...byPath.keys()].join("\n"));
@@ -97,10 +100,10 @@ test("documents, ids and hashes are the ones the Python helper collected", { ski
   assert.equal(sourceFingerprint(docs), PYTHON_FINGERPRINT);
 });
 
-test("text is read as Python reads it, and previews are cut by characters", { skip: !symlinks && "the fixture has symlinks" }, (t) => {
+test("text is read as Python reads it, and previews are cut by characters", { skip: skipSymlinks }, (t) => {
   const root = tempRoot(t, "search-docs-");
   buildVault(root);
-  const byPath = new Map(collectDocuments({ vaultRoot: root, includeExternalProjectFiles: false }).docs.map((doc) => [doc.path, doc]));
+  const byPath = new Map(collectDocuments({ vaultRoot: root, ...pythonFixture }).docs.map((doc) => [doc.path, doc]));
   const welcome = byPath.get("00-inbox/Welcome.md");
   assert.equal(welcome.body, "# Welcome\n\nFirst  line\twith   spaces.\nSecond line.\n", "BOM dropped, CRLF and CR read as LF");
   assert.equal(welcome.preview, "# Welcome First line with spaces. Second line.");
@@ -114,16 +117,16 @@ test("text is read as Python reads it, and previews are cut by characters", { sk
   assert.equal(byPath.get("03-skills-catalog/sources/design/beta").preview, "beta design alpha react quality score 0 Node 22 sources/design/beta/");
 });
 
-test("skipped folders, other files and symlinked folders stay out", { skip: !symlinks && "the fixture has symlinks" }, (t) => {
+test("skipped folders, other files and symlinked folders stay out", { skip: skipSymlinks }, (t) => {
   const root = tempRoot(t, "search-docs-");
   buildVault(root);
-  const paths = collectDocuments({ vaultRoot: root, includeExternalProjectFiles: false }).docs.map((doc) => doc.path);
+  const paths = collectDocuments({ vaultRoot: root, ...pythonFixture }).docs.map((doc) => doc.path);
   for (const unwanted of ["sources/x", "Registries", "all-skills", "09-mcp", "node_modules", ".obsidian", "not-markdown", "linked/"]) {
     assert.ok(!paths.some((docPath) => docPath.includes(unwanted)), unwanted);
   }
 });
 
-test("a file that cannot be read is skipped, not fatal (\u0414-115)", { skip: !symlinks && "needs symlinks" }, (t) => {
+test("a file that cannot be read is skipped, not fatal (\u0414-115)", { skip: skipSymlinks }, (t) => {
   const root = tempRoot(t, "search-docs-");
   write(root, "notes/kept.md", "# Kept");
   fs.symlinkSync(path.join(root, "missing.md"), path.join(root, "notes", "broken.md"));
@@ -165,7 +168,7 @@ test("two cards for one project give each file once (\u0414-114)", (t) => {
   assert.equal(new Set(docs.map((doc) => doc.id)).size, docs.length);
 });
 
-test("a project file that resolves outside its project is left out", { skip: !symlinks && "needs symlinks" }, (t) => {
+test("a project file that resolves outside its project is left out", { skip: skipSymlinks }, (t) => {
   const vault = tempRoot(t, "search-vault-");
   const project = fs.realpathSync(tempRoot(t, "search-project-"));
   const outside = write(tempRoot(t, "search-outside-"), "secret.md", "# Not the project's");
@@ -294,7 +297,7 @@ test("an old mtime put back on a file changed just now does not make it trusted:
   assert.equal(later.entries.size, 1, "once both are out of the window it is");
 });
 
-test("on Windows a linked folder is entered, as os.walk enters a junction, but not one into its own ancestry", { skip: !symlinks && "needs symlinks" }, (t) => {
+test("on Windows a linked folder is entered, as os.walk enters a junction, but not one into its own ancestry", (t) => {
   // Node reports an NTFS junction as a symlink; Python does not count it as
   // one and walks into it. Symlinks stand in for junctions here.
   const vault = tempRoot(t, "search-vault-");
@@ -309,7 +312,7 @@ test("on Windows a linked folder is entered, as os.walk enters a junction, but n
   assert.deepEqual(paths("linux"), ["02-knowledge/own.md"], "elsewhere a symlinked folder stays out, as os.walk leaves it");
 });
 
-test("on Windows a junction to a folder of the vault never takes that folder's notes away", { skip: !symlinks && "needs symlinks" }, (t) => {
+test("on Windows a junction to a folder of the vault never takes that folder's notes away", (t) => {
   for (const [real, link] of [
     ["02-knowledge/deep/target", "02-knowledge/link"],
     ["02-knowledge/aaa-real", "02-knowledge/zzz-link"],
@@ -325,10 +328,10 @@ test("on Windows a junction to a folder of the vault never takes that folder's n
   }
 });
 
-test("dense passages and their hashes are the helper's", { skip: !symlinks && "the fixture has symlinks" }, (t) => {
+test("dense passages and their hashes are the helper's", { skip: skipSymlinks }, (t) => {
   const root = tempRoot(t, "search-docs-");
   buildVault(root);
-  const { docs } = collectDocuments({ vaultRoot: root, includeExternalProjectFiles: false });
+  const { docs } = collectDocuments({ vaultRoot: root, ...pythonFixture });
   const byPath = new Map(docs.map((doc) => [doc.path, doc]));
   const expected = [
     ["00-inbox/Welcome.md", 1200, "46a0d6b01da978a1e524897584aa8424cd166b1c7a37366136848402ec0f2c37"],

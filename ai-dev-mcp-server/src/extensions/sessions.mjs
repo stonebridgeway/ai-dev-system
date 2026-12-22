@@ -279,7 +279,7 @@ export function createSessionTools(host) {
         const identity = await host.resolveProjectIdentity(args.project_path);
         // The identity carries both memory keys: sessions saved in a task
         // worktree and in the main checkout share one repository id.
-        const state = await host.captureProjectState(identity.project_root);
+        const state = await host.captureProjectState(identity.project_root, { forContext: true });
         // Without a session id the branch decides, not recency: the newest
         // handoff of a repository may be another task's (resume-selection.mjs).
         const selection = args.session_id
@@ -331,7 +331,10 @@ export function createSessionTools(host) {
         const identity = await host.resolveProjectIdentity(record.project.path);
         let skillChars = 0;
         for (const skill of record.skills ?? []) {
-          if (skill.path && host.vaultRoot) skillChars += await sizeOf(path.join(host.vaultRoot, ...String(skill.path).split("/")));
+          if (!skill.path || !host.vaultRoot) continue;
+          const parts = String(skill.path).split("/");
+          const root = parts[0] === "sources" && host.skillCatalogRoot ? host.skillCatalogRoot : host.vaultRoot;
+          skillChars += await sizeOf(path.join(root, ...parts));
         }
         const budget = estimateContextBudget({
           contextPackChars: String(record.context?.compiled_context || "").length,

@@ -77,7 +77,8 @@ async function listTaskSnapshots(host, { task_id }) {
   const { record, worktreePath } = await taskWorkingTree(host, task_id);
   const refs = await listSnapshotRefs({ worktreePath, taskId: record.id }).catch(() => []);
   const live = new Map(refs.map((item) => [item.sequence, item]));
-  const snapshots = taskSnapshots(record).map((entry) => describe(entry, live.has(Number(entry.sequence))));
+  const snapshots = taskSnapshots(record).map((entry) => describe(entry,
+    !entry.deleted_at && live.get(Number(entry.sequence))?.commit === entry.commit));
   return {
     task_id: record.id,
     task_status: record.status,

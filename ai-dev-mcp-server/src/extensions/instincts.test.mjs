@@ -140,3 +140,31 @@ test("propose_instincts turns a session's observation log into candidates nobody
   assert.ok(again.skipped.length >= 2);
   assert.match(again.skipped[0].reason, /already recorded as/);
 });
+
+test("explicit zero exports low confidence and retire reports its action", async (t) => {
+  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "instinct-tools-"));
+  t.after(() => fs.rm(stateRoot, { recursive: true, force: true }));
+  const { handlers } = createInstinctTools({ instinctStore: new InstinctStore({ stateRoot }) });
+  const { instinct } = await handlers.record_instinct({ trigger: "lint", action: "check tabs", scope: "global", confidence: 0.2 });
+  assert.equal((await handlers.export_instincts({})).instincts.length, 0);
+  assert.equal((await handlers.export_instincts({ min_confidence: 0 })).instincts.length, 1);
+  assert.equal((await handlers.update_instinct({ id: instinct.id, action: "retire" })).action, "instinct_retired");
+});
+
+test("evolution preserves reviewed skills, active instincts and separate project clusters", async (t) => {
+  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), "instinct-tools-"));
+  t.after(() => fs.rm(stateRoot, { recursive: true, force: true }));
+  const instinctStore = new InstinctStore({ stateRoot });
+  const { handlers } = createInstinctTools({ instinctStore, vaultRoot: stateRoot });
+  await instinctStore.record({ trigger: "lint", action: "check tabs", projectId: "alpha" });
+  await instinctStore.record({ trigger: "build", action: "run compiler", projectId: "beta" });
+  assert.equal((await handlers.evolve_instincts({ min_cluster_size: 2 })).clusters.length, 0);
+  await instinctStore.record({ trigger: "commit", action: "review diff", projectId: "alpha" });
+  const { clusters } = await handlers.evolve_instincts({ min_cluster_size: 2 });
+  const target = path.join(stateRoot, clusters[0].path);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, "manually reviewed");
+  await assert.rejects(handlers.evolve_instincts({ min_cluster_size: 2, write_drafts: true }), /already exists/);
+  assert.equal(await fs.readFile(target, "utf8"), "manually reviewed");
+  assert.equal((await instinctStore.list()).length, 3);
+});

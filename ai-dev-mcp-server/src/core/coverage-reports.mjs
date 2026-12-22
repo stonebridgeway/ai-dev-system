@@ -343,8 +343,9 @@ export function rankCoverageGaps({ files = [], changedFiles = [], changedOnly = 
       // just written, so it outranks a long-standing gap somewhere else.
       score: (touched ? 3 : 1) * (uncovered + file.uncovered_functions.length * 2)
     };
-  }).filter((row) => row.uncovered_lines || row.uncovered_functions.length);
+  });
 
+  // Fully covered files still establish whether the report covers this change.
   const touchedRows = rows.filter((row) => row.changed);
   const scope = changedOnly && touchedRows.length ? "changed" : "project";
   const selected = scope === "changed" ? touchedRows : rows;
@@ -352,6 +353,7 @@ export function rankCoverageGaps({ files = [], changedFiles = [], changedOnly = 
     scope,
     changed_files_in_report: touchedRows.length,
     gaps: selected
+      .filter((row) => row.uncovered_lines || row.uncovered_functions.length)
       .sort((left, right) => right.score - left.score || left.file.localeCompare(right.file))
       .slice(0, Math.max(1, Math.min(Number(limit) || 20, 200)))
   };

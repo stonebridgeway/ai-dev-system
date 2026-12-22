@@ -375,6 +375,33 @@ test("persisting writes an unapproved draft, refuses to clobber, then overwrites
   assert.equal(overwritten.persistence.action, "overwritten");
 });
 
+test("an operational confirmation replaces marketing advice in the result and saved draft", async (t) => {
+  const { registry, host, projectRoot } = await createFixture(t);
+  host.runUiUxProMax = async (_args, options = {}) => options.json
+    ? { design_system: {
+        category: "Logistics/Delivery", pattern: { name: "Newsletter" },
+        anti_patterns: "No map integration", dials: { motion: 2 }
+      } }
+    : "## Design System: Atlas\r\n\r\n### Pattern\r\n- Subscribe\r\n\r\n### Style\r\n- Accessible\r\n\r\n### Avoid (Anti-patterns)\r\n- No map integration\r\n\r\n### Pre-Delivery Checklist\r\n- [ ] Focus";
+  const generated = await registry.handlers.get("generate_ui_ux_design_system")({
+    query: "Confirm the delivery owner for dispatch", project_path: projectRoot, persist: true, motion: 2
+  });
+  const document = await fs.readFile(path.join(projectRoot, generated.persistence.path), "utf8");
+  const { pattern, dials } = generated.design_system;
+  assert.match(pattern.name, /confirmation/i);
+  assert.match(pattern.sections, /owner/i);
+  assert.equal(dials.motion, 2);
+  for (const output of [generated.markdown, document]) {
+    assert.ok(output.includes(pattern.name));
+    assert.ok(output.includes(pattern.sections));
+    assert.match(output, /Accessible/);
+    assert.match(output, /Pre-Delivery Checklist/);
+    assert.doesNotMatch(output, /subscribe|newsletter|no map integration/i);
+  }
+  assert.doesNotMatch(JSON.stringify(generated.design_system), /subscribe|newsletter|no map integration/i);
+  assert.match(document, /- \[ \] Product constraints reviewed/);
+});
+
 test("two design drafts competing for the same path cannot overwrite each other", async (t) => {
   const { registry, projectRoot } = await createFixture(t);
   const generate = registry.handlers.get("generate_ui_ux_design_system");

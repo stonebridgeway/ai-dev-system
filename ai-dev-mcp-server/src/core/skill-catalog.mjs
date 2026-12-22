@@ -76,6 +76,19 @@ export function isMembraneSkill(item) {
  */
 export const MEMBRANE_SOURCE_IDS = Object.freeze(["membrane/application-skills", "external/membrane"]);
 
+/** Match rebuild_index: the bundled Membrane tree is not an external repo too. */
+export function partitionSkillSources(items) {
+  const parts = { custom: [], design: [], membrane: [], external: [] };
+  for (const item of items) {
+    const source = String(item.source || "");
+    if (MEMBRANE_SOURCE_IDS.includes(source)) parts.membrane.push(item);
+    else if (source === "custom") parts.custom.push(item);
+    else if (source.startsWith("design/")) parts.design.push(item);
+    else if (source.startsWith("external/")) parts.external.push(item);
+  }
+  return parts;
+}
+
 /**
  * The catalogue source a path belongs to — `<group>/<name>` right under
  * `03-skills-catalog/sources/` — or "" outside the catalogue. Lets code that

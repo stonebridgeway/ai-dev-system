@@ -6,12 +6,20 @@ import test from "node:test";
 import {
   SKILL_IMPORT_EXCLUSION_GROUPS,
   SKILL_IMPORT_QUALITY_FLOOR,
+  importedLicenseId,
   matchSkillImportExclusion,
   parseSkillFrontmatter,
   planSkillImport,
   readSkillImportCandidates,
   stageSelectedSkills
 } from "./skill-import-policy.mjs";
+
+test("selective import only records a declared license, not a guessed MIT license", () => {
+  assert.equal(importedLicenseId("SPDX-License-Identifier: Apache-2.0\nExample"), "Apache-2.0");
+  assert.equal(importedLicenseId("SPDX-License-Identifier: MIT OR GPL-3.0\n"), null);
+  assert.equal(importedLicenseId("Custom license terms"), null);
+  assert.equal(importedLicenseId(""), null);
+});
 
 function candidate(folder, overrides = {}) {
   return {

@@ -87,6 +87,26 @@ test("coverage_gaps says what is missing and where to start, or that there is no
   assert.equal(limited.gaps.length, 1);
 });
 
+test("a covered change stays scoped to the changed files even when an untouched file has gaps", async (t) => {
+  const projectRoot = await fixture(t);
+  await fs.writeFile(path.join(projectRoot, "lcov.info"), [
+    "SF:src/router.ts", "DA:1,2", "LF:1", "LH:1", "end_of_record",
+    "SF:src/legacy.ts", "DA:1,0", "LF:1", "LH:0", "end_of_record", ""
+  ].join("\n"));
+  await fs.appendFile(path.join(projectRoot, "src", "router.ts"), "export const three = 3;\n");
+  const gaps = registryFor(projectRoot).handlers.get("coverage_gaps");
+  const changed = await gaps({ project_path: projectRoot });
+  assert.equal(changed.changed_files_in_report, 1);
+  assert.equal(changed.status, "covered");
+  assert.equal(changed.scope, "changed");
+  assert.deepEqual(changed.gaps, []);
+  assert.match(changed.next_step, /changed files/);
+  const project = await gaps({ project_path: projectRoot, changed_only: false });
+  assert.equal(project.changed_files_in_report, 1);
+  assert.deepEqual(project.gaps.map((gap) => gap.file), ["src/legacy.ts"]);
+  assert.doesNotMatch(project.next_step, /None of the changed files/);
+});
+
 test("a report where everything is covered is not a list of gaps", async (t) => {
   const projectRoot = await fixture(t);
   await fs.writeFile(path.join(projectRoot, "lcov.info"), [

@@ -77,6 +77,23 @@ test("archify_validate returns validation evidence for a shipped example", async
   assert.ok(result.validation.checks.length > 0);
 });
 
+test("Archify refuses conflicting specification sources before writing any artifact", async (t) => {
+  const projectRoot = await withProject(t);
+  const spec = await exampleSpec();
+  await fs.writeFile(path.join(projectRoot, "other.json"), "{}");
+  for (const name of ["archify_validate", "archify_render", "archify_deliver"]) {
+    await assert.rejects(call(name, {
+      project_path: projectRoot,
+      artifact_location: "project",
+      diagram_type: "architecture",
+      spec,
+      spec_path: "other.json",
+      output_path: "conflict.html"
+    }), /exactly one of spec or spec_path/);
+  }
+  assert.deepEqual(await fs.readdir(projectRoot), ["other.json"]);
+});
+
 test("archify_validate returns failure status and structured diagnostics for an invalid specification", async (t) => {
   const projectRoot = await withProject(t);
   const result = await call("archify_validate", {

@@ -69,17 +69,20 @@ export function createArchifyTools({
     return safeProjectFile(projectRoot, candidate);
   }
 
-  async function resolveArchifySpec({ spec, spec_path, diagram_type, workspace }) {
+  async function resolveArchifySpec(args) {
+    const { spec, spec_path, diagram_type } = args;
     const hasSpec = spec !== undefined && spec !== null;
-    const hasSpecPath = typeof spec_path === "string" && spec_path.trim();
+    const hasSpecPath = typeof spec_path === "string" && spec_path.trim().length > 0;
     if (hasSpec === hasSpecPath) throw new Error("Provide exactly one of spec or spec_path.");
-    if (hasSpec) {
-      if (typeof spec !== "object" || Array.isArray(spec)) throw new Error("spec must be a JSON object.");
-      const target = path.join(workspace.runDir, `${workspace.projectSlug}.${diagram_type}.json`);
-      await atomicWriteFile(target, `${JSON.stringify(spec, null, 2)}\n`, "utf8");
-      return target;
+    if (hasSpec && (typeof spec !== "object" || Array.isArray(spec))) {
+      throw new Error("spec must be a JSON object.");
     }
-    return archifyProjectPath(workspace.projectRoot, spec_path, "spec_path");
+    const workspace = await archifyWorkspace(args);
+    const specPath = hasSpec
+      ? path.join(workspace.runDir, `${workspace.projectSlug}.${diagram_type}.json`)
+      : archifyProjectPath(workspace.projectRoot, spec_path, "spec_path");
+    if (hasSpec) await atomicWriteFile(specPath, `${JSON.stringify(spec, null, 2)}\n`, "utf8");
+    return { workspace, specPath };
   }
 
   function archifyOutputPath({ workspace, output_path, defaultName }) {
@@ -141,8 +144,7 @@ export function createArchifyTools({
 
   async function archifyValidate(args) {
     const diagramType = assertArchifyType(args.diagram_type);
-    const workspace = await archifyWorkspace(args);
-    const specPath = await resolveArchifySpec({ ...args, diagram_type: diagramType, workspace });
+    const { workspace, specPath } = await resolveArchifySpec(args);
     const command = archifyArgsWithQuality(["validate", diagramType, specPath, "--json", ...(args.layout_json ? ["--layout-json"] : [])], args.quality, workspace.projectRoot);
     const { response, result } = await executeArchify({ args: command, workspace, details: { diagram_type: diagramType, spec_path: specPath, run_dir: workspace.runDir, artifact_location: workspace.artifact_location } });
     return { ...response, ...(result.json ? { validation: result.json, diagnostics: result.json.diagnostics || response.diagnostics || [] } : {}) };
@@ -150,8 +152,7 @@ export function createArchifyTools({
 
   async function archifyRender(args) {
     const diagramType = assertArchifyType(args.diagram_type);
-    const workspace = await archifyWorkspace(args);
-    const specPath = await resolveArchifySpec({ ...args, diagram_type: diagramType, workspace });
+    const { workspace, specPath } = await resolveArchifySpec(args);
     const outputPath = archifyOutputPath({ workspace, output_path: args.output_path, defaultName: `${workspace.projectSlug}.${diagramType}.html` });
     const command = archifyArgsWithQuality(["render", diagramType, specPath, outputPath], args.quality, workspace.projectRoot);
     const { response } = await executeArchify({ args: command, workspace, details: { diagram_type: diagramType, spec_path: specPath, html_path: outputPath, run_dir: workspace.runDir, artifact_location: workspace.artifact_location } });
@@ -173,8 +174,7 @@ export function createArchifyTools({
 
   async function archifyDeliver(args) {
     const diagramType = assertArchifyType(args.diagram_type);
-    const workspace = await archifyWorkspace(args);
-    const specPath = await resolveArchifySpec({ ...args, diagram_type: diagramType, workspace });
+    const { workspace, specPath } = await resolveArchifySpec(args);
     const outputPath = archifyOutputPath({ workspace, output_path: args.output_path, defaultName: `${workspace.projectSlug}.${diagramType}.html` });
     const command = archifyArgsWithQuality(["deliver", diagramType, specPath, outputPath, "--json", ...(args.open ? ["--open"] : [])], args.quality, workspace.projectRoot);
     const { response, result } = await executeArchify({ args: command, workspace, details: { diagram_type: diagramType, spec_path: specPath, html_path: outputPath, run_dir: workspace.runDir, artifact_location: workspace.artifact_location } });

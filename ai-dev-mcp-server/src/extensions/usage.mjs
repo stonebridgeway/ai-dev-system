@@ -83,6 +83,16 @@ export function createUsageTools(host) {
     ],
     handlers: {
       async record_usage(args) {
+        for (const key of ["input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "cache_creation_1h_tokens", "turns"]) {
+          if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] < 0)) {
+            throw new Error(`${key} must be a non-negative integer.`);
+          }
+        }
+        for (const key of ["cost_usd", "duration_ms"]) {
+          if (args[key] !== undefined && (!Number.isFinite(args[key]) || args[key] < 0)) {
+            throw new Error(`${key} must be a non-negative number.`);
+          }
+        }
         const scoped = await scope(args);
         const event = await host.usageLedger.recordUsage({
           model: args.model,

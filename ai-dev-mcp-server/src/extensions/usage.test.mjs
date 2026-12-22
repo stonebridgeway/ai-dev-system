@@ -46,6 +46,10 @@ test("usage tools scope reports by task and project", async (t) => {
   const byProject = await registry.handlers.get("usage_report")({ project_path: projectRoot });
   assert.equal(byProject.events, 2);
   await assert.rejects(registry.handlers.get("record_usage")({ model: "x" }), /needs input_tokens/);
+  for (const invalid of [{ input_tokens: -1 }, { cache_read_tokens: -1 }, { output_tokens: 1.5 }, { cost_usd: -0.1 }]) {
+    await assert.rejects(registry.handlers.get("record_usage")({ task_id: task.id, input_tokens: 0, ...invalid }), /non-negative/);
+  }
+  assert.equal((await registry.handlers.get("usage_report")({ task_id: task.id })).events, 2);
 });
 
 test("usage_report prices unpriced events, with the project's own rates when it sets them", async (t) => {

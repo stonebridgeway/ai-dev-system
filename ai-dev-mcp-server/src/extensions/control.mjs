@@ -378,6 +378,8 @@ export function createControlTools(host) {
         if (args.confirm !== true) throw new Error("model_remove deletes the model's files: call it with confirm true.");
         const { manifest, dir } = model();
         const removed = await removeModel({ manifest, dir });
+        // Unlinking the weights does not release the session loaded in the daemon.
+        await host.dense.shutdown();
         return { dir: removed.dir, removed: removed.removed, kept: removed.kept, freed_bytes: removed.freed };
       },
 

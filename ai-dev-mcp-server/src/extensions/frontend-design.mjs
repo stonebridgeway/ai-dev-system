@@ -45,6 +45,7 @@ import { findNearDuplicateImages, pngDifferenceHash } from "../core/png-perceptu
 import { isPathInside } from "../core/path-policy.mjs";
 import { atomicWriteFile, atomicWriteJson, withExclusiveFile } from "../core/atomic-files.mjs";
 import {
+  adaptUiUxDesign,
   buildUiUxDesignJsonArgs,
   buildUiUxDesignMarkdownArgs
 } from "../core/ui-ux-pro-max.mjs";
@@ -465,10 +466,13 @@ async function generateUiUxDesignSystem(host, {
 
   const jsonCommand = buildUiUxDesignJsonArgs(request);
   const markdownCommand = buildUiUxDesignMarkdownArgs(request);
-  const [result, markdown] = await Promise.all([
+  const [result, rawMarkdown] = await Promise.all([
     host.runUiUxProMax(jsonCommand.args, { json: true }),
     host.runUiUxProMax(markdownCommand.args)
   ]);
+  const { design, markdown } = adaptUiUxDesign(
+    jsonCommand.normalized.query, result.design_system ?? result, rawMarkdown
+  );
   const source = await host.uiUxProMaxSource();
   let persistence = null;
 
@@ -521,7 +525,7 @@ async function generateUiUxDesignSystem(host, {
     action: "generated",
     source,
     request: jsonCommand.normalized,
-    design_system: result.design_system ?? result,
+    design_system: design,
     markdown: host.truncateOutput(markdown, 20000),
     persistence,
     guardrail: "Implementation and browser-based visual QA are still required."

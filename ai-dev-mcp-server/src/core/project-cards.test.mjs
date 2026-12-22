@@ -65,14 +65,23 @@ test("every section the renderer emits is a known section, and emitted once", ()
   assert.equal(new Set(emitted).size, emitted.length, "a section is emitted twice");
 });
 
-test("a preserved gate run swallows a QA section that follows it", () => {
-  // "Last Quality Gate Run" is read up to "Notes" or "Agent Rule" so a nested
-  // report survives, which means a "Last Frontend QA Run" written between the
-  // two is carried inside it and then emitted again under its own heading.
-  const emitted = sectionsOf(render({
-    existingText: "## Last Quality Gate Run\n\nran\n\n## Last Frontend QA Run\n\nqa\n"
-  }));
-  assert.equal(emitted.filter((name) => name === "Last Frontend QA Run").length, 2);
+test("repeated sync preserves each gate and QA report exactly once", () => {
+  let existingText = "## Last Quality Gate Run\n\nran\n\n## Commands\n\ntest\n\n## Last Frontend QA Run\n\nqa\n";
+  for (let i = 0; i < 3; i += 1) {
+    existingText = render({ existingText });
+    const emitted = sectionsOf(existingText);
+    assert.equal(emitted.filter((name) => name === "Last Frontend QA Run").length, 1);
+    assert.equal(extractProjectCardSection(existingText, "Last Frontend QA Run"), "qa");
+    assert.equal(extractProjectCardSection(existingText, "Last Quality Gate Run"), "ran\n\n## Commands\n\ntest");
+  }
+});
+
+test("handwritten and delivery sections survive repeated sync, including multiline and non-ASCII text", () => {
+  const extra = "## Команда\n\n- Пример\n\n### Детали\n\nТекст\n\n## Archify Diagram Deliveries\n\nReceipt 123";
+  const before = render() + "\n" + extra + "\n";
+  const first = render({ existingText: before });
+  assert.ok(first.includes(extra));
+  assert.equal(render({ existingText: first }), first);
 });
 
 test("a card section keeps a nested report whose own headings are not card sections", () => {

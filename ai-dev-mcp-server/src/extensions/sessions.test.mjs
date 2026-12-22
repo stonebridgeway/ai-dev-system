@@ -72,6 +72,14 @@ test("session tools save a handoff, resume with a briefing, and estimate the bud
   const budget = await registry.handlers.get("context_budget_status")({ task_id: task.id });
   assert.equal(budget.components.context_pack, 5_000);
   assert.equal(budget.components.routed_skills, 2_000);
+  // The actual router returns paths relative to the skill catalogue.
+  host.skillCatalogRoot = path.join(vaultRoot, "03-skills-catalog");
+  const skill = "sources/custom/one/SKILL.md";
+  await fs.mkdir(path.dirname(path.join(host.skillCatalogRoot, skill)), { recursive: true });
+  await fs.writeFile(path.join(host.skillCatalogRoot, skill), "x".repeat(4_000));
+  await taskStore.update(task.id, (current) => ({ ...current, skills: [...current.skills, { path: skill }] }));
+  const both = await registry.handlers.get("context_budget_status")({ task_id: task.id });
+  assert.equal(both.components.routed_skills, 3_000);
   assert.ok(budget.components.rules > 0);
   assert.ok(budget.components.agents_md > 0);
   assert.equal(budget.compaction_hint, "none");

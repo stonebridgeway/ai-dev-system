@@ -410,3 +410,29 @@ test("rebuild_system_dashboard can chain a search index rebuild", async (t) => {
     preserve_dense: true
   }]);
 });
+test("a dashboard that adds itself to search reports the rebuilt counts and stays current", async (t) => {
+  const { host, registry, vaultRoot } = await createFixture(t);
+  const page = path.join(vaultRoot, VAULT_PATHS.systemDashboard);
+  let indexed = "";
+  host.searchIndexStatus = async () => ({
+    indexed_document_count: indexed ? 13 : 12, current_document_count: indexed ? 13 : 12,
+    dense_documents: 4, dense_pending_documents: indexed ? 1 : 0, stale: !indexed
+  });
+  host.rebuildSearchIndex = async () => {
+    indexed = await fs.readFile(page, "utf8");
+    return { document_count: 13, dense_documents: 4, dense_pending_documents: 1 };
+  };
+  const result = await registry.handlers.get("rebuild_system_dashboard")({ rebuild_search: true });
+  assert.equal(result.snapshot.search.documents, 13);
+  assert.equal(result.snapshot.search.pending_dense, 1);
+  assert.equal(result.snapshot.search.stale, false);
+  assert.match(indexed, /Indexed documents \| 13/);
+  assert.equal(indexed, await fs.readFile(page, "utf8"));
+  const status = () => registry.handlers.get("system_dashboard_status")({});
+  assert.equal((await status()).freshness.fresh, true);
+  await fs.unlink(page);
+  const missing = await status();
+  assert.equal(missing.generated, false);
+  assert.equal(missing.freshness.fresh, false);
+  assert.equal(missing.next_step, "Run rebuild_system_dashboard.");
+});

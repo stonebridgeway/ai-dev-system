@@ -55,6 +55,39 @@ test("editing an untracked file changes the fingerprint", async (t) => {
   assert.notEqual(before.fingerprint, after.fingerprint);
 });
 
+test("a same-size edit to a Unicode file with spaces changes verification evidence", async (t) => {
+  const root = await gitFixture(t);
+  git(root, ["config", "core.quotepath", "true"]);
+  const file = "тариф расчёт.js";
+  git(root, ["mv", "app.js", file]);
+  await fs.writeFile(path.join(root, file), "export const km = 3;\n");
+  const before = await captureProjectState(root);
+  await fs.writeFile(path.join(root, file), "export const km = 4;\n");
+  const after = await captureProjectState(root);
+  assert.notEqual(before.fingerprint, after.fingerprint);
+  assert.deepEqual(after.dirty_files, [file]);
+});
+
+for (const kind of ["git", "filesystem"]) {
+  test(`${kind} context freshness ignores only generated pack files, verification still sees them`, async (t) => {
+    const root = await gitFixture(t);
+    if (kind === "filesystem") await fs.rm(path.join(root, ".git"), { recursive: true, force: true });
+    const context = () => captureProjectState(root, { forContext: true });
+    const baseline = await context();
+    const full = await captureProjectState(root);
+    const directory = path.join(root, ".ai-dev", "context");
+    await fs.mkdir(path.join(directory, "packs"), { recursive: true });
+    for (const ext of ["json", "md"]) {
+      await fs.writeFile(path.join(directory, "latest." + ext), "current");
+      await fs.writeFile(path.join(directory, "packs", "ctx-20261214010000-1234567890." + ext), "copy");
+    }
+    assert.equal((await context()).fingerprint, baseline.fingerprint);
+    assert.notEqual((await captureProjectState(root)).fingerprint, full.fingerprint);
+    await fs.writeFile(path.join(directory, "handoff.md"), "new step");
+    assert.notEqual((await context()).fingerprint, baseline.fingerprint);
+  });
+}
+
 test("a clean tree is stable across snapshots", async (t) => {
   const root = await gitFixture(t);
   const a = await captureProjectState(root);

@@ -52,6 +52,7 @@ export function createDenseRuntime({
   now = () => Date.now()
 }) {
   let probe = null;
+  let probeGeneration = 0;
   let probedAt = 0;
   let probedRecord = "";
   let supportAnswer = null;
@@ -67,9 +68,14 @@ export function createDenseRuntime({
    * installed" made the second step refuse.
    */
   async function onnxStatus({ refresh = false } = {}) {
-    if (!refresh && probe && now() - probedAt < DENSE_PROBE_TTL_MS && await recordState() === probedRecord) return probe;
+    const generation = probeGeneration;
+    if (!refresh && probe && now() - probedAt < DENSE_PROBE_TTL_MS) {
+      const currentRecord = await recordState();
+      if (generation === probeGeneration && currentRecord === probedRecord) return probe;
+    }
+    let result;
     try {
-      probe = await verify({ manifest, dir: onnxModelDir, stampFile, trustStamp: !refresh });
+      result = await verify({ manifest, dir: onnxModelDir, stampFile, trustStamp: !refresh });
     } catch (error) {
       // A model this process cannot read is a model that is not ready, and why:
       // not an error that takes the health check and `embedding_status` down.
@@ -78,13 +84,17 @@ export function createDenseRuntime({
       // could not be made, not a model that cannot be read.
       const message = String(error?.message ?? error);
       const missing = await filesNotThere({ manifest, dir: onnxModelDir }).catch(() => []);
-      probe = typeof error?.syscall === "string"
+      result = typeof error?.syscall === "string"
         ? { ready: false, dir: path.resolve(onnxModelDir), present: [], missing, mismatched: [], unreadable: message }
         : { ready: false, dir: path.resolve(onnxModelDir), present: [], missing: [], mismatched: [], unchecked: message };
     }
+    const currentRecord = await recordState();
+    // A verification started before shutdown cannot describe the current model.
+    if (generation !== probeGeneration) return onnxStatus({ refresh });
+    probe = result;
     probedAt = now();
-    probedRecord = await recordState();
-    return probe;
+    probedRecord = currentRecord;
+    return result;
   }
 
   /** Which verification record is on disk now, as a comparable string. */
@@ -182,6 +192,8 @@ export function createDenseRuntime({
 
   /** Stop the worker. Best effort, as on process shutdown it always is. */
   async function shutdown() {
+    probeGeneration += 1;
+    probe = null;
     await onnxRuntime.shutdown().catch(() => {});
   }
 

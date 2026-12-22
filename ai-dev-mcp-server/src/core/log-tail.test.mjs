@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { skipSymlinks } from "../../test/fixtures/symlinks.mjs";
 import { MAX_TAIL_LINES, resolveLogFile, tailLines } from "./log-tail.mjs";
 
 async function folder(t) {
@@ -55,7 +56,7 @@ test("the number of lines is bounded both ways", async (t) => {
   assert.equal((await tailLines(file, { lines: -5 })).lines.length, 1);
 });
 
-test("a log that is a link to another file is refused, not followed", { skip: process.platform === "win32" && "symbolic links need privileges on Windows" }, async (t) => {
+test("a log that is a link to another file is refused, not followed", { skip: skipSymlinks }, async (t) => {
   const root = await folder(t);
   const logs = path.join(root, "logs");
   await fs.mkdir(logs);

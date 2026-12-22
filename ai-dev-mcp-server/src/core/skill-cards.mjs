@@ -12,9 +12,18 @@ import {
   groupWikiLink,
   isDesignSkill,
   isMembraneSkill,
-  skillCardPath
+  skillCardPath,
+  skillKey
 } from "./skill-catalog.mjs";
 import { cleanDescription, shorten, yamlString } from "./text-format.mjs";
+
+/** A targeted refresh only replaces cards in its selection. Drop deleted skills. */
+export function mergeSkillCards(items, previous, refreshed) {
+  const live = new Set(items.map(skillKey));
+  const cards = new Map(previous.filter((card) => live.has(skillKey(card))).map((card) => [skillKey(card), card]));
+  for (const card of refreshed) cards.set(skillKey(card), card);
+  return [...cards.values()].sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+}
 
 /**
  * The "what is this for / when not to use it" triple shown on a card.

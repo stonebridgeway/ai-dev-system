@@ -180,3 +180,36 @@ test("status is the embedding_status payload: backend, folder, partial downloads
   assert.equal(status.dense_backend.backend, "onnx");
   assert.equal(status.dense_revision, MANIFEST.revision);
 });
+
+test("a shutdown discards a cached successful probe even without a stamp file", async () => {
+  const found = { ready: true, dir: "/models/bge-m3-onnx", missing: [], mismatched: [] };
+  const { runtime, calls } = runtimeWith({ found, now: () => 10 });
+  assert.equal((await runtime.describe()).available, true);
+  await runtime.shutdown();
+  const first = calls.verify.length;
+  await runtime.describe();
+  assert.equal(calls.verify.length, first + 1);
+});
+
+test("shutdown discards a pending model verification", async () => {
+  const started = Promise.withResolvers();
+  const verification = Promise.withResolvers();
+  let checks = 0;
+  const runtime = createDenseRuntime({
+    manifest: MANIFEST,
+    onnxModelDir: "/models/bge-m3-onnx",
+    onnxRuntime: { shutdown: async () => {} },
+    verify: async () => {
+      if (++checks > 1) return { ready: false };
+      started.resolve();
+      return verification.promise;
+    }
+  });
+  const pending = runtime.onnxStatus();
+  await started.promise;
+  await runtime.shutdown();
+  verification.resolve({ ready: true });
+  assert.equal((await pending).ready, false);
+  assert.equal((await runtime.onnxStatus()).ready, false);
+  assert.equal(checks, 2);
+});

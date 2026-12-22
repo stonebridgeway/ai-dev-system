@@ -37,6 +37,13 @@ export const SKILL_IMPORT_INSTRUCTION_POLICY = "data-until-review";
 /** Trust level assigned to skills imported under this policy. */
 export const SKILL_IMPORT_TRUST_LEVEL = "known-upstream";
 
+/** Only carry a single explicit identifier. The copied LICENSE remains authoritative. */
+export function importedLicenseId(licenseText) {
+  const declarations = String(licenseText || "").split(/\r?\n/).filter((line) => /^\s*SPDX-License-Identifier:/i.test(line));
+  if (declarations.length !== 1) return null;
+  return declarations[0].match(/^\s*SPDX-License-Identifier:\s*([A-Za-z0-9.+-]+)\s*$/i)?.[1] ?? null;
+}
+
 /**
  * Taxonomy groups that never enter the catalogue. Each group cites the ECC
  * skill category it comes from; `rules` holds exact skill names plus `family-*`

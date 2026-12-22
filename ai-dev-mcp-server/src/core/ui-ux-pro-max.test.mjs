@@ -126,3 +126,45 @@ test("delivery hints distinguish logistics from food and ordinary words from for
   assert.equal(expandUiUxQuery("форма подтверждения доставки"), "форма подтверждения доставки form logistics delivery");
   assert.equal(expandUiUxQuery("платформа"), "платформа");
 });
+
+test("delivery handoffs retrieve product evidence without UI vocabulary overpowering the task", () => {
+  for (const query of [
+    "Small operational delivery confirmation form for dispatch coordinators; clear single-task flow, calm visual hierarchy, accessible state feedback.",
+    "Assign an owner to a shipment in a responsive form for dispatchers.",
+    "Форма подтверждения передачи груза курьеру, ошибки и фокус клавиатуры",
+    "Подтвердить ответственного за задержанную доставку, на телефоне и компьютере",
+    "Подтверждение получения посылки",
+    "Форма dispatch для confirmation of delivery handoff"
+  ]) {
+    const product = normalizeUiUxKnowledgeInput({ query, domain: "product" });
+    const design = normalizeUiUxDesignInput({ query });
+    assert.equal(product.query, query);
+    assert.equal(design.query, query);
+    assert.match(product.search_query, /logistics delivery/);
+    assert.doesNotMatch(product.search_query, /form|feedback/);
+    assert.match(design.search_query, /logistics delivery/);
+    assert.deepEqual(buildUiUxDesignJsonArgs({ query }).normalized, buildUiUxDesignMarkdownArgs({ query }).normalized);
+  }
+});
+
+test("delivery query focus respects other products, landing pages and explicit technical filters", () => {
+  for (const query of [
+    "Food delivery confirmation form for a restaurant",
+    "Newsletter signup for parcel delivery updates",
+    "Confirm email delivery with a form",
+    "Confirm continuous delivery for a software release",
+    "Landing page for a delivery confirmation service",
+    "Survey form builder for delivery feedback",
+    "Подтверждение доставки еды",
+    "Форма подтверждения доставки электронного письма",
+    "Форма подтверждения загрузки файла",
+    "Доставка медицинских товаров",
+    "Delivery tracking and dispatch management dashboard"
+  ]) {
+    assert.equal(normalizeUiUxDesignInput({ query }).search_query, expandUiUxQuery(query));
+  }
+  const query = "Accessible delivery confirmation form with keyboard focus";
+  for (const filter of [{ domain: "ux" }, { domain: "web" }, { stack: "react" }]) {
+    assert.equal(normalizeUiUxKnowledgeInput({ query, ...filter }).search_query, query);
+  }
+});

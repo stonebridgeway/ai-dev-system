@@ -63,6 +63,7 @@ export const PROJECT_CARD_KNOWN_SECTIONS = [
   "Recommended Next Commands",
   "Last Project Map Refresh",
   "Last Quality Gate Run",
+  "Last Frontend QA Run",
   "Notes",
   "Agent Rule"
 ];
@@ -78,8 +79,8 @@ export function extractProjectCardSection(text, sectionName) {
   const start = lines.findIndex((line) => headingPattern.test(line.trim()));
   if (start < 0) return "";
 
-  const nextSectionNames = sectionName.toLowerCase() === "last quality gate run"
-    ? ["Notes", "Agent Rule"]
+  const nextSectionNames = /^last (quality gate|frontend qa) run$/i.test(sectionName)
+    ? ["Last Quality Gate Run", "Last Frontend QA Run", "Notes", "Agent Rule"]
     : PROJECT_CARD_KNOWN_SECTIONS.filter((name) => name.toLowerCase() !== sectionName.toLowerCase());
   if (!nextSectionNames.length) {
     return lines.slice(start + 1).join("\n").trim();
@@ -312,7 +313,7 @@ export function renderProjectCardMd({
     "---"
   ].join("\n");
 
-  return `${frontmatter}
+  const rendered = `${frontmatter}
 # ${detected.project_name}
 
 Status: ${status}
@@ -468,4 +469,15 @@ ${preservedNotes || notes || "No durable notes recorded yet."}
 
 When working on this project, read repo-local \`AGENTS.md\` first, then \`.ai-dev/project-map.md\`, then \`.ai-dev/quality-gate.md\`. Use \`recommend_skills\` and the project quality gate before finalizing development work.
 `;
+
+  // update_project_card can add arbitrary sections (including Archify
+  // receipts). Keep them unless already carried over inside a report.
+  const known = new Set(PROJECT_CARD_KNOWN_SECTIONS.map((name) => name.toLowerCase()));
+  const extra = existingText.replace(/\r\n/g, "\n").split(/(?=^##[ \t]+)/m)
+    .map((section) => section.trimEnd())
+    .filter((section) => {
+      const heading = section.match(/^##[ \t]+(.+)$/m)?.[1]?.trim().toLowerCase();
+      return heading && !known.has(heading) && !rendered.includes(section);
+    });
+  return extra.length ? `${rendered}\n${extra.join("\n\n")}\n` : rendered;
 }

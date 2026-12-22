@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { skipSymlinks } from "../../test/fixtures/symlinks.mjs";
 import {
   LEGACY_SERVER_NAMES,
   MCP_CLIENTS,
@@ -311,10 +312,10 @@ test("written by root in someone else's home, every file and folder stays theirs
   assert.equal((await fs.stat(path.join(home, ".cursor", "mcp.json"))).mode & 0o777, 0o600, "the mode is kept as well");
 });
 
-test("a client folder linked from elsewhere, with no config yet: remove gives back no file at all", { skip: process.platform === "win32" && "a symlink needs Developer Mode on Windows" }, async (t) => {
+test("a client folder linked from elsewhere, with no config yet: remove gives back no file at all", { skip: skipSymlinks }, async (t) => {
   const home = await tempHome(t);
   await fs.mkdir(path.join(home, "dotfiles", "cursor"), { recursive: true });
-  await fs.symlink(path.join(home, "dotfiles", "cursor"), path.join(home, ".cursor"));
+  await fs.symlink(path.join(home, "dotfiles", "cursor"), path.join(home, ".cursor"), "dir");
   const statePath = path.join(home, ".ai-dev", "state", "mcp-clients.json");
   const targets = (await discoverClients({ home, env: env(home), platform: "linux" })).filter((target) => target.client === "cursor");
   assert.deepEqual((await installServer({ targets, entryFor: (target) => clientEntry(target, LAUNCH), statePath })).map((result) => result.status), ["added"]);

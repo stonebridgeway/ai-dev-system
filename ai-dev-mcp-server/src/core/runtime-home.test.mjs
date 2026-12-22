@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { skipSymlinks } from "../../test/fixtures/symlinks.mjs";
 import {
   explicitRuntimeHome,
   legacyDoubledRuntimeRoot,
@@ -59,15 +60,12 @@ test("the home is recognised however it is spelled: case on Windows and macOS, s
 });
 
 test("a symlinked home named in AI_DEV_HOME keeps its 2.x meaning", (t) => {
-  if (process.platform === "win32") {
-    t.skip("creating a symlink needs a privilege Windows does not give by default");
-    return;
-  }
+  if (skipSymlinks) return t.skip(skipSymlinks);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-dev-home-link-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const real = path.join(root, "real-home");
   fs.mkdirSync(real);
-  fs.symlinkSync(real, path.join(root, "home-link"));
+  fs.symlinkSync(real, path.join(root, "home-link"), "dir");
   const env = { HOME: path.join(root, "home-link"), AI_DEV_HOME: real };
   assert.equal(explicitRuntimeHome(env), "");
   assert.equal(resolveRuntimeStateRoot("", env), path.join(root, "home-link", ".ai-dev"));

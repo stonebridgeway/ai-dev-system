@@ -120,19 +120,36 @@ async function buildSnapshot(host) {
 
 async function rebuildSystemDashboard(host, { rebuild_search = false } = {}) {
   const paths = host.vaultPaths;
-  const snapshot = await buildSnapshot(host);
-  await Promise.all([
-    host.writeJson(paths.systemDashboardState, snapshot),
-    host.writeText(paths.systemDashboard, renderSystemDashboard(snapshot))
-  ]);
-  host.markSearchIndexDirty("generated system dashboard updated");
-  const searchRebuild = rebuild_search
-    ? await host.rebuildSearchIndex({
-      include_external_project_files: true,
-      dense_embeddings: false,
-      preserve_dense: true
-    })
-    : null;
+  async function publish(snapshot) {
+    await Promise.all([
+      host.writeJson(paths.systemDashboardState, snapshot),
+      host.writeText(paths.systemDashboard, renderSystemDashboard(snapshot))
+    ]);
+    host.markSearchIndexDirty("generated system dashboard updated");
+    return rebuild_search
+      ? host.rebuildSearchIndex({
+        include_external_project_files: true,
+        dense_embeddings: false,
+        preserve_dense: true
+      })
+      : null;
+  }
+
+  let snapshot = await buildSnapshot(host);
+  let searchRebuild = await publish(snapshot);
+  // The first publication adds a document. Updating an existing page can
+  // also invalidate its vector. Reconcile once, including the final page in
+  // search, without chasing timestamps or unrelated concurrent writes.
+  if (searchRebuild && (snapshot.search.stale
+    || searchRebuild.document_count !== snapshot.search.documents
+    || searchRebuild.dense_documents !== snapshot.search.dense_vectors
+    || searchRebuild.dense_pending_documents !== snapshot.search.pending_dense)) {
+    const updated = await buildSnapshot(host);
+    if (snapshot.search.stale !== updated.search.stale || snapshot.source_fingerprint !== updated.source_fingerprint) {
+      snapshot = updated;
+      searchRebuild = await publish(snapshot);
+    }
+  }
   return {
     action: "system_dashboard_rebuilt",
     dashboard_path: paths.systemDashboard,
@@ -146,18 +163,21 @@ async function rebuildSystemDashboard(host, { rebuild_search = false } = {}) {
 
 async function systemDashboardStatus(host) {
   const paths = host.vaultPaths;
-  const [saved, current] = await Promise.all([
+  const [saved, current, pageExists] = await Promise.all([
     host.readJsonIfExists(host.safePath(paths.systemDashboardState)),
-    buildSnapshot(host)
+    buildSnapshot(host),
+    host.pathExists(host.safePath(paths.systemDashboard))
   ]);
+  const freshness = dashboardFreshness(pageExists ? saved : null, current);
+  if (saved && !pageExists) freshness.reason = "The generated System Dashboard page is missing.";
   return {
     dashboard_path: paths.systemDashboard,
     state_path: paths.systemDashboardState,
-    generated: Boolean(saved),
+    generated: Boolean(saved && pageExists),
     generated_at: saved?.generated_at || "",
-    freshness: dashboardFreshness(saved, current),
+    freshness,
     current,
-    next_step: saved && dashboardFreshness(saved, current).fresh
+    next_step: freshness.fresh
       ? "Dashboard is current."
       : "Run rebuild_system_dashboard."
   };

@@ -14,10 +14,21 @@ import {
   isMembraneSkill,
   isVisualHeavySkill,
   membraneSourceLayout,
+  partitionSkillSources,
   skillCardPath,
   skillGroupNotePath,
   skillKey
 } from "./skill-catalog.mjs";
+
+test("taxonomy puts Membrane skills in exactly one registry in either layout", () => {
+  for (const source of MEMBRANE_SOURCE_IDS) {
+    const items = [{ source }, { source: "custom" }, { source: "external/ecc" }, { source: "design/example" }];
+    const parts = partitionSkillSources(items);
+    assert.deepEqual(parts.membrane, [items[0]]);
+    assert.deepEqual(parts.external, [items[2]]);
+    assert.equal(Object.values(parts).flat().length, items.length);
+  }
+});
 
 test("generated notes live under the skill catalog folder", () => {
   assert.equal(SKILL_CATALOG_DIR, "03-skills-catalog");

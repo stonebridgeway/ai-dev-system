@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createControlTools } from "./control.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { startModelHost } from "../../test/fixtures/model-host.mjs";
 import { CONTROL_API_VERSION, CONTROL_TOOLS } from "../core/control-contract.mjs";
@@ -325,4 +326,24 @@ test("a person's own skills through the daemon: listed, added from a folder or a
   const removed = await call(client, "custom_skills_remove", { name: "deploy-check", confirm: true });
   assert.equal(removed.registry.custom, 2);
   assert.deepEqual((await call(client, "custom_skills_list")).skills.map((skill) => [skill.name, skill.origin]), [["release-notes", "yours"], ["seeded", "seed"]]);
+});
+
+test("model_remove releases the loaded worker only after confirmed removal", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "control-release-"));
+  const previous = process.env.BGE_M3_ONNX_DIR;
+  const dir = path.join(root, "bge-m3-onnx");
+  process.env.BGE_M3_ONNX_DIR = dir;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.BGE_M3_ONNX_DIR;
+    else process.env.BGE_M3_ONNX_DIR = previous;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  let stopped = 0;
+  const { handlers } = createControlTools({ serverRoot, dense: { shutdown: async () => { stopped += 1; } } });
+  await assert.rejects(handlers.model_remove({ confirm: false }), /confirm true/);
+  assert.equal(stopped, 0);
+  // A different client already removed the files. Our own worker is still hot.
+  const result = await handlers.model_remove({ confirm: true });
+  assert.equal(result.dir, dir);
+  assert.equal(stopped, 1);
 });
